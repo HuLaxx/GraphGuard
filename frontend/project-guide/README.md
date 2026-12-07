@@ -35,7 +35,7 @@ repo docs + profile ──sync-corpus──▶ project-guide/corpus/*.md
 | `ASSISTANT_LLM_BASE_URL` | Gemini's `https://generativelanguage.googleapis.com/v1beta/openai` (Groq's URL when only Groq is set) | Any OpenAI-compatible base URL |
 | `ASSISTANT_LLM_MODEL` | `gemini-2.5-flash` (Groq: `openai/gpt-oss-120b`) | Model name; a comma-separated list sets fallbacks too |
 | `ASSISTANT_LLM_FALLBACK_MODELS` | `gemini-flash-latest,gemini-2.5-flash-lite` for Gemini | Tried in order when a model returns 404 (retired) or 429 (quota) |
-| `ASSISTANT_LLM_TIMEOUT_MS` | `15000` Gemini, `12000` otherwise | Falls back to extractive answers after this |
+| `ASSISTANT_LLM_TIMEOUT_MS` | `25000` Gemini, `12000` otherwise | Falls back to extractive answers after this |
 | `ASSISTANT_LLM_DISABLED` | unset | Set to `1` to force extractive mode |
 
 Gemini is called through Google's OpenAI-compatible chat-completions endpoint, so no SDK is added. Thinking is switched off for Gemini 2.5 models (`reasoning_effort: "none"`), because thinking tokens share the output budget and add latency for short cited answers; newer Gemini families, where thinking cannot be disabled, run with `reasoning_effort: "low"`. An authentication error is not retried with other models.

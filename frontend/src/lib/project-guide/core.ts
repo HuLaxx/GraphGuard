@@ -125,7 +125,7 @@ export function llmConfigFromEnv(env: Env): LlmConfig | null {
           : isGemini
             ? ["gemini-flash-latest", "gemini-2.5-flash-lite"]
             : [],
-      timeoutMs: timeout(isGemini ? 15000 : 12000),
+      timeoutMs: timeout(isGemini ? 25000 : 12000),
     };
   }
   if (env.GROQ_API_KEY) {
@@ -927,13 +927,18 @@ export async function callLlm(
   config: LlmConfig,
   fetchImpl: FetchLike,
 ): Promise<string> {
-  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), config.timeoutMs) : null;
   const models = [config.model, ...(config.fallbackModels || [])].filter((m, i, all) => m && all.indexOf(m) === i);
   const url = `${config.baseUrl.replace(/\/$/, "")}/chat/completions`;
-  try {
-    let lastError: Error | null = null;
-    for (const model of models) {
+  const started = Date.now();
+  const deadline = started + config.timeoutMs;
+  const attempts: string[] = [];
+  for (const model of models) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), remaining) : null;
+    const t0 = Date.now();
+    try {
       const res = await fetchImpl(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` },
@@ -941,21 +946,26 @@ export async function callLlm(
         signal: controller ? controller.signal : undefined,
       });
       if (!res.ok) {
-        const detail = (await res.text()).slice(0, 200);
-        lastError = new Error(`LLM HTTP ${res.status} (${model}): ${detail}`);
+        const detail = (await res.text()).replace(/\s+/g, " ").slice(0, 200);
+        attempts.push(`${model}: HTTP ${res.status} after ${Date.now() - t0}ms ${detail}`);
         // Unknown or retired model, or this model's quota is used up: try the next one.
         if (res.status === 404 || res.status === 429) continue;
-        throw lastError;
+        break;
       }
-      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }> };
       const content = data.choices?.[0]?.message?.content?.trim();
-      if (!content) throw new Error(`LLM returned no content (${model})`);
-      return content;
+      if (content) return content;
+      attempts.push(`${model}: empty content (finish_reason ${data.choices?.[0]?.finish_reason ?? "none"}) after ${Date.now() - t0}ms`);
+      break;
+    } catch (error) {
+      const aborted = (error as { name?: string })?.name === "AbortError";
+      attempts.push(`${model}: ${aborted ? "timed out" : String(error)} after ${Date.now() - t0}ms`);
+      break;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    throw lastError || new Error("No LLM model configured");
-  } finally {
-    if (timer) clearTimeout(timer);
   }
+  throw new Error(`LLM failed (${config.provider ?? "llm"}, ${Date.now() - started}ms): ${attempts.join("; ") || "no model attempted"}`);
 }
 
 /** Removes citations that point at passages that were not supplied. */
