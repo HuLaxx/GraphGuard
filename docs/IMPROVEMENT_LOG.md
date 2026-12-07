@@ -59,6 +59,11 @@ calibration/drift reporting, real Chromium analyst review, and the MLflow model 
 | Release with a wrong manifest pin | Never Ready (`readyReplicas=0`); pod log: `Untrusted manifest SHA-256; refusing inference` |
 | Image | 433 MB; the selected model in the image is `xgboost` (by validation PR-AUC) |
 
+A second run on head `7c1843c` was also green: [run 47741182261](https://github.com/HuLaxx/GraphGuard/actions/runs/47741182261).
+That commit changes only docs and the manifest's limitation text. Its results were 47 tests passed;
+500/500 requests at p50 4.16 ms, p95 6.30 ms and p99 7.14 ms; and a rolling restart with 7,978 requests
+and 0 failed. Run-to-run variation of roughly ±1 ms at p95 is expected on shared runners.
+
 Latency was measured on a throwaway kind cluster on a shared CI runner, through kube-proxy, with
 synthetic feature vectors. It is **not** a production capacity or SLA claim.
 
