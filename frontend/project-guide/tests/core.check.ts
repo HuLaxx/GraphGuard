@@ -315,7 +315,7 @@ test("answerQuestion does not retry other models on auth errors", async () => {
   });
   assert.deepEqual(tried, ["a"]);
   assert.equal(res.mode, "extractive");
-  assert.match(String(errors[0]), /401/);
+  assert.match(String(errors[0]), /HTTP 401/);
 });
 
 test("committed index matches the corpus", async () => {
