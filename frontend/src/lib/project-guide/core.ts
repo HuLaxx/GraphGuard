@@ -970,7 +970,19 @@ export async function callLlm(
 
 /** Removes citations that point at passages that were not supplied. */
 export function stripInvalidCitations(answer: string, sourceCount: number): string {
-  return answer.replace(/\[(\d{1,2})\]/g, (m, n: string) => {
+  // Some models group citations ("[1, 2]", "[2-4]", "[1; 3]"); the widget renders single "[n]" markers.
+  const expanded = answer.replace(/\[(\d{1,2}(?:\s*[,;\u2013-]\s*\d{1,2})+)\]/g, (_m, list: string) => {
+    const out: number[] = [];
+    for (const part of list.split(/\s*[,;]\s*/)) {
+      const range = /^(\d{1,2})\s*[\u2013-]\s*(\d{1,2})$/.exec(part);
+      if (range) {
+        const [a, b] = [Number(range[1]), Number(range[2])];
+        for (let i = a; i <= b && i - a < 10; i++) out.push(i);
+      } else out.push(Number(part));
+    }
+    return out.map((n) => `[${n}]`).join("");
+  });
+  return expanded.replace(/\[(\d{1,2})\]/g, (m, n: string) => {
     const i = Number(n);
     return i >= 1 && i <= sourceCount ? m : "";
   });
