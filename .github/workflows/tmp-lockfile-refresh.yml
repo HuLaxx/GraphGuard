@@ -19,7 +19,7 @@ jobs:
           npm --version
           npm audit fix --package-lock-only --ignore-scripts || true
           git diff --stat
-          git diff package-lock.json | head -200
+          git diff --ignore-cr-at-eol -U12 package-lock.json
       - name: Audit after fix
         working-directory: frontend
         run: |
