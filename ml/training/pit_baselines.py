@@ -364,7 +364,7 @@ def export_artifacts(rows: list[dict], trained: dict, output_dir: Path, seed: in
         "limitations": [
             "Simulated labels and latent synthetic patterns are not external validation.",
             "Temporal entity overlap remains; results do not measure cold-start generalization.",
-            "No trained model is connected to the API or analyst decisions; ml/registry registers and gates a synthetic candidate in a local MLflow store only.",
+            "Served only by the synthetic research scoring service (ml/serving/scoring_service.py, verified on a throwaway kind cluster in CI); not connected to analyst decisions or the legacy API; ml/registry registers and gates a synthetic candidate in a local MLflow store only.",
             "Brier/ECE are diagnostics, not proof of calibrated probabilities or fairness.",
             "No independent external dataset license or real-world accuracy is claimed.",
         ],
