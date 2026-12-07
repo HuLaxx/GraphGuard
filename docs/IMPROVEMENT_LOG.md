@@ -59,10 +59,14 @@ calibration/drift reporting, real Chromium analyst review, and the MLflow model 
 | Release with a wrong manifest pin | Never Ready (`readyReplicas=0`); pod log: `Untrusted manifest SHA-256; refusing inference` |
 | Image | 433 MB; the selected model in the image is `xgboost` (by validation PR-AUC) |
 
-A second run on head `7c1843c` was also green: [run 47741182261](https://github.com/HuLaxx/GraphGuard/actions/runs/47741182261).
-That commit changes only docs and the manifest's limitation text. Its results were 47 tests passed;
-500/500 requests at p50 4.16 ms, p95 6.30 ms and p99 7.14 ms; and a rolling restart with 7,978 requests
-and 0 failed. Run-to-run variation of roughly ±1 ms at p95 is expected on shared runners.
+Two later runs on doc-only heads were also green: [47741182261](https://github.com/HuLaxx/GraphGuard/actions/runs/47741182261) (`7c1843c`) and [47741915569](https://github.com/HuLaxx/GraphGuard/actions/runs/47741915569) (`5ae1ac7`).
+Across the three runs, NodePort latency varied with the shared runner:
+
+- p50 4.2–6.7 ms
+- p95 6.3–10.6 ms
+- p99 7.1–12.1 ms
+
+Every run had 0 failed requests. The rolling restarts served 7,152–7,978 requests, all with 0 failures.
 
 Latency was measured on a throwaway kind cluster on a shared CI runner, through kube-proxy, with
 synthetic feature vectors. It is **not** a production capacity or SLA claim.
