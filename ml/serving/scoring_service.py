@@ -27,6 +27,7 @@ from pathlib import Path
 import time
 
 from fastapi import FastAPI, HTTPException, Request, Security
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import APIKeyHeader
 from prometheus_client import (
@@ -146,6 +147,18 @@ def create_app(
             metrics.rejections.labels("unauthorized").inc()
             raise HTTPException(status_code=401, detail="Unauthorized")
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, error: RequestValidationError) -> JSONResponse:
+        # Never echo the submitted input back: it can contain NaN/inf (which
+        # FastAPI's default handler cannot even serialise, turning a bad request
+        # into a 500) or values the caller should not see reflected in logs.
+        metrics.rejections.labels("validation").inc()
+        detail = [
+            {"loc": list(item.get("loc", ())), "msg": item.get("msg", ""), "type": item.get("type", "")}
+            for item in error.errors()
+        ]
+        return JSONResponse({"detail": detail}, status_code=422)
+
     @app.middleware("http")
     async def observe(request: Request, call_next):
         started = time.perf_counter()
@@ -215,7 +228,7 @@ def create_app_from_env(environ=None) -> FastAPI:
 def main() -> None:
     import uvicorn
 
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper())
     app = create_app_from_env()  # Fail closed before binding the port.
     LOGGER.info(
         "loaded model=%s manifest_sha256=%s", app.state.scorer.model_name,

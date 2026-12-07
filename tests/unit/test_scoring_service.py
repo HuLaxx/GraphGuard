@@ -109,6 +109,7 @@ def test_non_finite_values_rejected(client):
         headers={"X-API-Key": API_KEY, "Content-Type": "application/json"},
     )
     assert response.status_code == 422
+    assert "NaN" not in response.text  # input is not reflected back
 
 
 def test_oversized_body_rejected_before_parsing(client):
@@ -165,16 +166,29 @@ def test_http_score_matches_ledger_point_in_time_score(artifacts, tmp_path):
 
 
 def test_metrics_expose_route_status_latency_and_model(client, artifacts):
+    from prometheus_client.parser import text_string_to_metric_families
+
     _, digest, _ = artifacts
     client.post("/v1/score", json=_body(), headers={"X-API-Key": API_KEY})
     client.post("/v1/score", json=_body())
-    text = client.get("/metrics").text
-    assert 'graphguard_scoring_requests_total{route="/v1/score",method="POST",status="200"}' in text
-    assert 'graphguard_scoring_requests_total{route="/v1/score",method="POST",status="401"}' in text
-    assert 'graphguard_scoring_request_duration_seconds_bucket{' in text
-    assert 'graphguard_scoring_rejections_total{reason="unauthorized"}' in text
-    assert "graphguard_scoring_score_count" in text
-    assert f'manifest_sha256="{digest}"' in text
+    client.post("/v1/score", json={"transaction_id": "x", "features": {}}, headers={"X-API-Key": API_KEY})
+    samples = [
+        sample
+        for family in text_string_to_metric_families(client.get("/metrics").text)
+        for sample in family.samples
+    ]
+
+    def value(name, **labels):
+        return sum(s.value for s in samples if s.name == name and all(s.labels.get(k) == v for k, v in labels.items()))
+
+    assert value("graphguard_scoring_requests_total", route="/v1/score", method="POST", status="200") == 1
+    assert value("graphguard_scoring_requests_total", route="/v1/score", method="POST", status="401") == 1
+    assert value("graphguard_scoring_requests_total", route="/v1/score", method="POST", status="422") == 1
+    assert value("graphguard_scoring_request_duration_seconds_count", route="/v1/score", method="POST") == 3
+    assert value("graphguard_scoring_rejections_total", reason="unauthorized") == 1
+    assert value("graphguard_scoring_rejections_total", reason="validation") == 1
+    assert value("graphguard_scoring_score_count") == 1
+    assert value("graphguard_scoring_model_info", manifest_sha256=digest) == 1
 
 
 def test_wrong_manifest_pin_fails_closed(artifacts):
