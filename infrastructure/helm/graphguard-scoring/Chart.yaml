@@ -1,0 +1,12 @@
+apiVersion: v2
+name: graphguard-scoring
+description: >-
+  Synthetic-only, hash-pinned GraphGuard research scoring service (FastAPI + XGBoost/logistic
+  pit-v1 baseline). Scores are uncalibrated research probabilities, never automated decisions.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords: [graphguard, fraud-research, fastapi, xgboost, synthetic]
+home: https://github.com/HuLaxx/GraphGuard
+sources:
+  - https://github.com/HuLaxx/GraphGuard/tree/main/infrastructure/helm/graphguard-scoring

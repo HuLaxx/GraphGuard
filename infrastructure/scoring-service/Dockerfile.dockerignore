@@ -1,0 +1,11 @@
+# Build-context allowlist for infrastructure/scoring-service/Dockerfile (BuildKit).
+*
+!infrastructure/scoring-service/requirements.txt
+!data-eng/consumers/transaction_ledger.py
+!data-eng/consumers/point_in_time_features.py
+!ml/training/__init__.py
+!ml/training/pit_baselines.py
+!ml/serving/__init__.py
+!ml/serving/verified_pit_scorer.py
+!ml/serving/scoring_service.py
+!ml/serving/scoring_smoke.py
