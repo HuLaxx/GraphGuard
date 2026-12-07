@@ -55,7 +55,7 @@ Evidence (code present):
 - RAG indexing + vector storage: `ml/serving/rag/`
 
 Partial / template:
-- No Kubernetes/Helm manifests included.
+- Helm chart for the synthetic scoring service, verified on a kind cluster in CI only (`infrastructure/helm/graphguard-scoring`); no managed cluster.
 - Terraform has not been applied or validated.
 
 Tech used in repo:
