@@ -1,0 +1,33 @@
+name: tmp lockfile refresh (removed before review)
+on:
+  push:
+    branches: [improve/k8s-helm-kind-20261207]
+permissions:
+  contents: read
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: npm audit fix (lockfile only, semver-compatible, no scripts)
+        working-directory: frontend
+        run: |
+          npm --version
+          npm audit fix --package-lock-only --ignore-scripts || true
+          git diff --stat
+          git diff package-lock.json | head -200
+      - name: Audit after fix
+        working-directory: frontend
+        run: |
+          npm audit || true
+          npm audit --audit-level=high
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refreshed-lockfile
+          path: frontend/package-lock.json
+          retention-days: 1
