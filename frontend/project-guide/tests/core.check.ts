@@ -246,6 +246,10 @@ test("answerQuestion declines off-topic questions without calling the LLM", asyn
   assert.match(res.answer, /rahul@example\.com/);
 });
 
+test("grouped citations are split into single markers", () => {
+  assert.equal(stripInvalidCitations("A [1, 2]. B [2-4]. C [1; 9].", 4), "A [1][2]. B [2][3][4]. C [1].");
+});
+
 test("llmConfigFromEnv prefers Gemini, then explicit endpoints, then Groq", () => {
   assert.equal(llmConfigFromEnv({}), null);
   const gemini = llmConfigFromEnv({ GOOGLE_GENERATIVE_AI_API_KEY: "g", GROQ_API_KEY: "q" });

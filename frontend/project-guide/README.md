@@ -58,7 +58,7 @@ node project-guide/scripts/eval.ts                           # check retrieval q
 ## Tests and measured retrieval quality
 
 ```bash
-node --test project-guide/tests/core.check.ts                # 27 unit tests
+node --test project-guide/tests/core.check.ts                # 28 unit tests
 node project-guide/scripts/build-index.ts --check            # committed index is current
 node project-guide/scripts/eval.ts --min-hit5 0.9            # retrieval gate used in CI
 ```
