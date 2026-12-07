@@ -355,6 +355,13 @@
   color: var(--rka-ink);
 }
 
+/* Instrument Serif is a display face with a single regular weight: no faux bold, no tightening. */
+.rka-root[data-theme="graphguard"] .rka-title {
+  font-weight: 400;
+  font-size: 23px;
+  letter-spacing: 0.005em;
+}
+
 .rka-subtitle {
   margin: 4px 0 0;
   font-size: 12.5px;
