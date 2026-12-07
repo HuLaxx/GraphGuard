@@ -12,7 +12,7 @@ calibration/drift reporting, real Chromium analyst review, and the MLflow model 
 
 ## 2026-12-07: Kubernetes: Helm chart for the scoring service, deployed to kind in CI ([PR #21](https://github.com/HuLaxx/GraphGuard/pull/21))
 
-**Status: COMPLETED & VERIFIED** on PR head `2731403` ([k8s workflow run 47740335449](https://github.com/HuLaxx/GraphGuard/actions/runs/47740335449)).
+**Status: COMPLETED & VERIFIED** on PR head `2731403` ([k8s workflow run 47740335449](https://github.com/HuLaxx/GraphGuard/actions/runs/47740335449)), and again after merging `main` on head `a60f1c1` ([k8s run 47914361219](https://github.com/HuLaxx/GraphGuard/actions/runs/47914361219), [CI run 47914361076](https://github.com/HuLaxx/GraphGuard/actions/runs/47914361076)): all 17 checks green.
 
 ### What changed
 
@@ -73,14 +73,38 @@ synthetic feature vectors. It is **not** a production capacity or SLA claim.
 
 ### Not done / caveats
 
-- The `npm full / production advisory inventory` job in `ci.yml` fails on this PR and would fail on
-  `main` too. A new critical advisory for the transitive dev dependency `cross-spawn` (Windows-only
-  command injection, GHSA-ghv9-86vm-4v8m) was published after the last green `main` run. This PR
-  doesn't touch the frontend, and the production-only audit is clean (0 findings). Fix it in a
-  separate PR.
+- The `npm full / production advisory inventory` failure that also broke `main` is fixed in this PR
+  (see the follow-up below).
 - Not covered: rate limiting, serving the MLflow `@champion` alias, ingress/TLS, registry push,
   managed clusters (EKS/AKS) and metrics-server/HPA under load.
 - The legacy `ml/serving/api.py` is unchanged and still unverified.
+
+### Follow-up on the same PR (2026-12-07, second run)
+
+The PR was still open with one failing check, so this run finished it instead of starting new work.
+
+- Merged the latest `main` (#22, cited RAG project guide) into the branch. The merge was clean.
+- Fixed the `npm full / production advisory inventory` job, which was red on both this PR and `main`:
+  - `cross-spawn` 7.0.6 → **7.1.2** (critical: GHSA-ghv9-86vm-4v8m, plus GHSA-m6qr-m48x-3xhh and
+    GHSA-w3gc-668g-rf8f; Windows-only command/argument injection).
+  - `minimatch` 11.0.9 → **11.0.11** under `@typescript-eslint/typescript-estree` (low: GHSA-3924-r96c-gp9w).
+  - Both are transitive dev dependencies, and both new versions fall inside the existing semver ranges, so
+    `package.json` is unchanged. The sandbox has no npm registry access, so a temporary workflow ran
+    `npm audit fix --package-lock-only --ignore-scripts` in CI and printed the changed lockfile entries.
+    The versions, resolved URLs and integrity hashes were copied from that output into the lockfile, which
+    keeps the diff to 6 lines and avoids reformatting. The temporary workflow is removed again in this PR.
+
+| Check on head `a60f1c1` | Result |
+| --- | --- |
+| `npm audit` full tree and production-only | **0** critical/high/moderate/low (it was 1 critical + 1 low) |
+| `ci.yml` (15 jobs incl. Kafka/Neo4j, MLflow gate, Chromium review) | all green ([run 47914361076](https://github.com/HuLaxx/GraphGuard/actions/runs/47914361076)) |
+| k8s-kind: pytest | 47 passed |
+| k8s-kind: kubeconform | 14/14 valid |
+| k8s-kind: NodePort latency, 500 req, concurrency 4 | 500/500 OK; p50 4.34, p95 6.85, p99 7.49 ms, 794 req/s |
+| k8s-kind: rolling restart under traffic | 7,783 requests, **0 failed**, 4 pods |
+| k8s-kind: wrong manifest pin | never Ready |
+
+Across the four green kind runs, p95 stayed between 6.3 and 10.6 ms (synthetic, shared runner, not an SLA).
 
 ### Next backlog item
 
