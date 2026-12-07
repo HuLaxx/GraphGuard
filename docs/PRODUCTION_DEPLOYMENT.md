@@ -24,8 +24,8 @@ Steps:
 
 The following items are **planned** for a hosted demo but are not wired up here:
 - Managed services (Supabase, Upstash, Railway) for the hosted demo stack.
-- Kubernetes/Helm manifests (none exist under `infrastructure/`).
-- Container image build/push scripts (no Dockerfiles are included).
-- Load testing targets and SLA numbers (no verified benchmarks yet).
+- Kubernetes on a managed cluster (EKS/AKS) with ingress/TLS. A Helm chart for the synthetic scoring service now exists in `infrastructure/helm/graphguard-scoring` and is verified **only on a throwaway kind cluster in CI** (`.github/workflows/k8s-kind.yml`); see [IMPROVEMENT_LOG.md](IMPROVEMENT_LOG.md).
+- Image push to a registry. `infrastructure/scoring-service/Dockerfile` is built and loaded into kind in CI; nothing is pushed.
+- Production load testing and SLAs. The kind job reports synthetic p50/p95/p99 on a shared GitHub runner; that is not a capacity or SLA claim.
 
 If you deploy this project, document the environment, configs, and performance results in `docs/evidence/` so claims are verifiable.
