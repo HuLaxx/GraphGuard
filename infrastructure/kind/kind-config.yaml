@@ -1,0 +1,14 @@
+# Single-node kind cluster used by .github/workflows/k8s-kind.yml.
+# NodePort 30080 is published on the runner's loopback so the smoke client
+# reaches the Service through kube-proxy (load balanced across pods), not
+# through a single-pod `kubectl port-forward`.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: graphguard
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 30080
+        listenAddress: "127.0.0.1"
+        protocol: TCP

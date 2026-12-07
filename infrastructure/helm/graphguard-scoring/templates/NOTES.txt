@@ -1,0 +1,11 @@
+GraphGuard synthetic scoring service ({{ include "graphguard-scoring.image" . }}) — SYNTHETIC ONLY.
+Scores are uncalibrated research probabilities, not automated fraud decisions.
+
+Pinned model manifest SHA-256: {{ .Values.model.manifestSha256 }}
+
+Check the rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "graphguard-scoring.fullname" . }}
+  helm -n {{ .Release.Namespace }} test {{ .Release.Name }}
+
+Read the API key (never paste it into tickets or logs):
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "graphguard-scoring.secretName" . }} -o jsonpath='{.data.{{ .Values.auth.secretKey }}}' | base64 -d

@@ -1,0 +1,53 @@
+# `helm test <release>`: runs the in-image stdlib smoke client against the
+# ClusterIP Service from inside the cluster. The pod deliberately does NOT
+# carry the Service selector labels, so it can never receive scoring traffic.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "graphguard-scoring.fullname" . }}-smoke-test
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/part-of: graphguard
+    graphguard.dev/role: helm-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: smoke
+      image: {{ include "graphguard-scoring.image" . | quote }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      securityContext:
+        {{- include "graphguard-scoring.containerSecurityContext" . | nindent 8 }}
+      command: ["python", "-m", "ml.serving.scoring_smoke"]
+      args:
+        - --base-url
+        - http://{{ include "graphguard-scoring.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+        - --expect-manifest-sha256
+        - {{ .Values.model.manifestSha256 | quote }}
+        - --latency-requests
+        - "50"
+      env:
+        - name: GRAPHGUARD_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "graphguard-scoring.secretName" . }}
+              key: {{ .Values.auth.secretKey }}
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 500m
+          memory: 128Mi
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: tmp
+      emptyDir:
+        sizeLimit: 16Mi

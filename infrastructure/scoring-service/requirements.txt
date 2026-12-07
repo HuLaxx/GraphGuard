@@ -1,0 +1,9 @@
+# Runtime dependencies for the containerised synthetic scoring service only.
+# CPU-only XGBoost wheel (no CUDA/NCCL), no MLflow, Torch, Feast or cloud SDKs.
+numpy>=1.26,<3.0
+scikit-learn>=1.4,<2.0
+xgboost-cpu>=2.1,<4.0
+fastapi>=0.115,<1.0
+uvicorn>=0.30,<1.0
+pydantic>=2.7,<3.0
+prometheus-client>=0.20,<1.0
