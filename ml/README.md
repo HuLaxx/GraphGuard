@@ -17,9 +17,9 @@ The current verified path is a **synthetic, local decision-support research expe
 ## Experimental/unfinished components
 
 - The old `training/baseline_xgboost.py` / `train_xgboost_rigorous.py` and `training/create_dataset.py` use different feature definitions or historical joins and have **not** been certified as leakage-safe.
-- `training/gat_model.py` contains an implementation, but graph sampling, reproducible training, validation and comparison with tabular baselines remain **unverified**. No GAT accuracy or GAT-in-production claim.
-- `training/ensemble_model.py` is not a verified real-data ensemble. Its fixed weights are not evidence of optimization.
-- `serving/api.py` is a legacy, separate API/feature namespace. This release does **not** assert that it loads the `pit-v1` model, runs real SHAP, authenticates reviewers or persists a human-reviewed fraud case.
+- `training/gat_model.py` is **experimental training code only**. Graph sampling, reproducible training, validation and comparison with tabular baselines remain **unverified**, and no API serves it: `GRAPHGUARD_ENABLE_GAT=true` makes the legacy API refuse to start. No GAT accuracy or GAT-in-production claim.
+- The fixed-weight `ensemble_model.py` and the `model_router.py` A/B router (which pointed at a registry model that never existed) were removed on 2026-12-10. The real registry path is `ml/registry` (MLflow, release gate).
+- `serving/api.py` is a legacy, separate API/feature namespace (Feast/Redis features, XGBoost only). Since 2026-12-10 it is tested in CI ([workflow](../.github/workflows/legacy-scoring-api.yml)): it returns 503 instead of a default score when no model is loaded, supports a SHA-256 model pin, compares API keys in constant time, and labels its rule-based explanations `heuristic-rules`. It still does **not** load the `pit-v1` model, run real SHAP, authenticate reviewers or persist a human-reviewed fraud case.
 - MLflow experiment provenance, registry approval/rollback, model drift, public dataset evaluation, cold-start entities, production observability and independent cloud cost governance remain future work.
 
 ## Reproduce and review

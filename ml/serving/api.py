@@ -1,24 +1,34 @@
 """
-GraphGuard - FastAPI Inference API
-====================================
+GraphGuard - legacy FastAPI inference API
+=========================================
 File: ml/serving/api.py
-Reference: Specification.md Lines 1887-2023
 
-Goal: Real-time fraud scoring API with latency < 100ms.
+Feature-store-backed XGBoost scoring API (the "legacy" serving path, separate
+from the hash-pinned `pit-v1` scorer in `verified_pit_scorer.py`).
 
-Latency Budget:
-- Feast feature retrieval: 15ms
-- Neo4j graph query: 30ms
-- XGBoost inference: 10ms
-- GAT inference: 25ms
-- SHAP values: 10ms
-- Network latency: 5ms
+What this module guarantees (and tests in tests/unit/test_legacy_scoring_api.py):
 
-Gotchas (from spec):
-- Use async def for I/O-bound operations (Feast, Neo4j)
-- Set Uvicorn workers=4 for parallelism
+- XGBoost only. The Graph Attention Network (GAT) path from the original spec
+  is NOT served: there is no trained, benchmarked GAT artifact and no per-
+  transaction subgraph builder. ``GRAPHGUARD_ENABLE_GAT=true`` therefore makes
+  start-up fail with an explicit error instead of silently serving XGBoost
+  under an "ensemble" label. ``ml/training/gat_model.py`` stays as experimental
+  training code only.
+- Fail closed: if no model is loaded, ``POST /score`` returns 503. It never
+  returns a fabricated default score.
+- Optional artifact pin: ``XGB_MODEL_SHA256`` refuses to load a model file with
+  a different SHA-256. The served ``model_version`` is ``xgboost-<sha12>``.
+- Constant-time API-key comparison; 503 when no key is configured.
+- Explanations here are rule-based heuristics (``method="heuristic-rules"``),
+  not SHAP. Native TreeSHAP lives in ``ml/explainability/verified_shap.py``.
+
+All evidence for this API is synthetic. Decisions are research labels for an
+analyst queue, not automated production decisions.
 """
 
+import hashlib
+import hmac
+from contextlib import asynccontextmanager
 import os
 import sys
 import time
@@ -46,7 +56,15 @@ from ml.serving.rag.auto_index import maybe_start_auto_indexing
 logger = structlog.get_logger(__name__)
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Resolved at call time so tests can swap the module-level model context.
+    await startup_event()
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="GraphGuard Fraud Detection API",
     description="Real-time transaction fraud scoring with explainability",
     version="2.0.0",
@@ -74,25 +92,31 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Rate limiting middleware (production)
-if os.getenv("ENABLE_RATE_LIMITING", "false").lower() == "true":
-    try:
-        from ml.serving.rate_limiter import RateLimitMiddleware
-        app.add_middleware(RateLimitMiddleware)
-        logger.info("Rate limiting middleware enabled")
-    except ImportError as e:
-        logger.warning("Rate limiting not available", error=str(e))
-
 # API key auth
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
-def require_api_key(api_key: str = Security(api_key_header)) -> None:
+def api_key_is_valid(api_key: Optional[str]) -> bool:
     expected_key = os.getenv("API_KEY")
-    if not expected_key:
-        raise HTTPException(status_code=500, detail="API key not configured")
-    if api_key != expected_key:
+    if not expected_key or not api_key:
+        return False
+    return hmac.compare_digest(api_key.encode("utf-8"), expected_key.encode("utf-8"))
+
+
+def require_api_key(api_key: Optional[str] = Security(api_key_header)) -> None:
+    if not os.getenv("API_KEY"):
+        # Fail closed: an unconfigured key never means "open access".
+        raise HTTPException(status_code=503, detail="API key not configured")
+    if not api_key_is_valid(api_key):
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+# Rate limiting middleware (production). Valid API keys get their own bucket;
+# everything else (including made-up keys) shares the caller's IP bucket.
+if os.getenv("ENABLE_RATE_LIMITING", "false").lower() == "true":
+    from ml.serving.rate_limiter import RateLimitMiddleware
+    app.add_middleware(RateLimitMiddleware, api_key_validator=api_key_is_valid)
+    logger.info("Rate limiting middleware enabled")
 
 
 # Optional GraphQL endpoint
@@ -121,50 +145,33 @@ except Exception as e:
 # Feature Definitions (Default Ordering)
 # ============================================
 
-DEFAULT_FEATURE_ORDER = [
-    # Temporal features
-    'txn_count_1h', 'txn_count_24h', 'txn_count_7d',
-    'amount_sum_1h', 'amount_sum_24h',
-    'amount_mean_7d', 'amount_std_7d',
-    'amount_zscore', 'time_since_last_txn',
-    'hour_of_day', 'day_of_week',
-    # Device features
-    'device_age_days', 'device_user_count',
-    'is_new_device', 'is_shared_device',
-    # Merchant features
-    'merchant_avg_amount', 'merchant_fraud_rate',
-    'amount_vs_merchant_avg',
-    # User features
-    'user_total_txn_count', 'user_avg_amount',
-    'user_unique_merchants', 'user_unique_devices',
-    # Graph features
-    'pagerank', 'community_id', 'betweenness',
-    'degree', 'out_degree', 'in_degree',
-    # Velocity features
-    'rapid_fire_flag', 'high_value_flag', 'amount_pct_of_daily'
-]
+from ml.serving.legacy_features import (  # noqa: E402  (re-exported for callers)
+    DEFAULT_FEATURE_ORDER,
+    GRAPH_FEATURES,
+    RUNTIME_FEATURES,
+    TRANSACTION_FEATURES,
+)
 
-TRANSACTION_FEATURES = {
-    'txn_count_1h', 'txn_count_24h', 'txn_count_7d',
-    'amount_sum_1h', 'amount_sum_24h',
-    'amount_mean_7d', 'amount_std_7d',
-    'amount_zscore', 'time_since_last_txn',
-    'hour_of_day', 'day_of_week',
-    'device_age_days', 'device_user_count',
-    'is_new_device', 'is_shared_device',
-    'merchant_avg_amount', 'merchant_fraud_rate',
-    'amount_vs_merchant_avg',
-    'user_total_txn_count', 'user_avg_amount',
-    'user_unique_merchants', 'user_unique_devices',
-    'rapid_fire_flag', 'high_value_flag', 'amount_pct_of_daily'
-}
+EXPLANATION_METHOD = "heuristic-rules"
+GAT_FLAG = "GRAPHGUARD_ENABLE_GAT"
+_TRUE_VALUES = {"1", "true", "yes", "on"}
 
-GRAPH_FEATURES = {
-    'pagerank', 'community_id', 'betweenness',
-    'degree', 'out_degree', 'in_degree'
-}
 
-RUNTIME_FEATURES = {'amount'}
+class ServingConfigurationError(RuntimeError):
+    """Raised at start-up when the requested serving configuration is unsafe or unsupported."""
+
+
+def gat_requested(environ=None) -> bool:
+    env = os.environ if environ is None else environ
+    return str(env.get(GAT_FLAG, "false")).strip().lower() in _TRUE_VALUES
+
+
+def file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 # ============================================
@@ -192,7 +199,8 @@ class FeatureContribution(BaseModel):
 
 
 class ExplanationResponse(BaseModel):
-    """SHAP-based explanation."""
+    """Rule-based explanation (not SHAP; see verified_shap.py for native TreeSHAP)."""
+    method: str = Field(default=EXPLANATION_METHOD, description="How the explanation was produced")
     top_features: List[FeatureContribution]
     graph_reasoning: str
     plain_english: str
@@ -227,7 +235,8 @@ class ModelContext:
     
     def __init__(self):
         self.xgb_model = None
-        self.gat_model = None
+        self.model_version: str = "unloaded"
+        self.model_sha256: Optional[str] = None
         self.feast_store = None
         self.redis_client = None
         self.feature_cache: Optional[FeatureCache] = None
@@ -238,7 +247,14 @@ class ModelContext:
         """Lazy initialization of models."""
         if self._initialized:
             return
-        
+
+        if gat_requested():
+            raise ServingConfigurationError(
+                f"{GAT_FLAG}=true, but GAT scoring is not supported by this API: there is no "
+                "trained and benchmarked GAT artifact and no per-transaction subgraph builder. "
+                "Unset the flag to serve the XGBoost model only."
+            )
+
         import redis
         import xgboost as xgb
         
@@ -260,12 +276,27 @@ class ModelContext:
         
         # XGBoost model
         model_path = os.getenv('XGB_MODEL_PATH', 'models/xgboost_fraud.json')
+        expected_sha = (os.getenv('XGB_MODEL_SHA256') or '').strip().lower() or None
         if os.path.exists(model_path):
+            actual_sha = file_sha256(model_path)
+            if expected_sha and not hmac.compare_digest(actual_sha, expected_sha):
+                raise ServingConfigurationError(
+                    f"XGBoost model SHA-256 mismatch for {model_path}: refusing to serve it"
+                )
             self.xgb_model = xgb.XGBClassifier()
             self.xgb_model.load_model(model_path)
-            logger.info("XGBoost model loaded", path=model_path)
+            self.model_sha256 = actual_sha
+            self.model_version = f"xgboost-{actual_sha[:12]}"
+            logger.info(
+                "XGBoost model loaded", path=model_path, sha256=actual_sha,
+                pinned=expected_sha is not None,
+            )
+        elif expected_sha:
+            raise ServingConfigurationError(
+                f"XGB_MODEL_SHA256 is pinned but no model exists at {model_path}"
+            )
         else:
-            logger.warning("XGBoost model not found", path=model_path)
+            logger.warning("XGBoost model not found; /score will return 503", path=model_path)
 
         # Feast store (optional)
         try:
@@ -287,7 +318,6 @@ class ModelContext:
             feast_store=self.feast_store
         )
 
-        # Note: GAT can be loaded similarly
         self._initialized = True
     
     @property
@@ -321,31 +351,29 @@ def _apply_runtime_overrides(
     features: Dict[str, Any],
     request: TransactionRequest
 ) -> Dict[str, Any]:
-    """Apply request-derived features and computed fallbacks."""
+    """Apply request-derived features.
+
+    Features that depend on the *current* request (amount ratios, hour, weekday)
+    are always derived from the request when their inputs exist, so a stale or
+    zero-filled feature-store value can never override them (training/serving skew).
+    """
     features['amount'] = request.amount
 
-    # Compute z-score if missing
-    if features.get('amount_zscore') is None:
-        mean_7d = features.get('amount_mean_7d')
-        std_7d = features.get('amount_std_7d')
-        if std_7d and std_7d > 0:
-            features['amount_zscore'] = (request.amount - mean_7d) / std_7d
+    mean_7d = features.get('amount_mean_7d')
+    std_7d = features.get('amount_std_7d')
+    if std_7d and std_7d > 0 and mean_7d is not None:
+        features['amount_zscore'] = (request.amount - mean_7d) / std_7d
 
-    # Compute amount vs merchant avg if missing
-    if features.get('amount_vs_merchant_avg') is None:
-        merchant_avg = features.get('merchant_avg_amount')
-        if merchant_avg and merchant_avg > 0:
-            features['amount_vs_merchant_avg'] = request.amount / merchant_avg
-        else:
-            features['amount_vs_merchant_avg'] = 1.0
+    merchant_avg = features.get('merchant_avg_amount')
+    if merchant_avg and merchant_avg > 0:
+        features['amount_vs_merchant_avg'] = request.amount / merchant_avg
+    elif features.get('amount_vs_merchant_avg') is None:
+        features['amount_vs_merchant_avg'] = 1.0
 
-    # Fill time-based features if provided
     if request.timestamp:
-        if features.get('hour_of_day') is None:
-            features['hour_of_day'] = request.timestamp.hour
-        if features.get('day_of_week') is None:
-            weekday = request.timestamp.weekday()
-            features['day_of_week'] = ((weekday + 1) % 7) + 1
+        features['hour_of_day'] = request.timestamp.hour
+        weekday = request.timestamp.weekday()
+        features['day_of_week'] = ((weekday + 1) % 7) + 1
 
     return features
 
@@ -382,14 +410,18 @@ async def _run_blocking(func, *args, **kwargs):
 # Core Scoring Logic
 # ============================================
 
+class ModelUnavailableError(RuntimeError):
+    """No model is loaded; callers must not invent a score."""
+
+
 async def score_with_xgboost(
     features: Dict[str, float],
     ctx: ModelContext
 ) -> float:
-    """Score transaction with XGBoost model."""
+    """Score transaction with XGBoost model. Raises if no model is loaded."""
     if ctx.xgb_model is None:
-        return 0.5  # Default if model not loaded
-    
+        raise ModelUnavailableError("XGBoost model is not loaded")
+
     import numpy as np
     
     feature_order = _get_feature_order(ctx.xgb_model)
@@ -419,8 +451,11 @@ def generate_explanation(
     features: Dict[str, float],
     fraud_score: float
 ) -> ExplanationResponse:
-    """Generate SHAP-style explanation."""
-    # Simplified explanation (full SHAP would use FraudExplainer)
+    """Generate a rule-based explanation.
+
+    The ``importance`` values are fixed rule weights, not model attributions.
+    Native TreeSHAP for the verified pit-v1 model is in ml/explainability/verified_shap.py.
+    """
     contributions = []
     
     # Identify top contributing features
@@ -460,6 +495,7 @@ def generate_explanation(
     plain_english = "Flagged due to: " + ", ".join(reasons) if reasons else "Normal transaction"
     
     return ExplanationResponse(
+        method=EXPLANATION_METHOD,
         top_features=contributions,
         graph_reasoning=f"PageRank: {features.get('pagerank', 0):.4f}",
         plain_english=plain_english
@@ -470,15 +506,14 @@ def generate_explanation(
 # API Endpoints
 # ============================================
 
-@app.on_event("startup")
 async def startup_event():
-    """Initialize models on startup."""
+    """Initialize models on startup (raises, so the server never binds, on unsafe config)."""
     model_ctx.initialize()
     try:
         maybe_start_auto_indexing()
     except Exception as e:
         logger.warning("RAG auto-index failed to start", error=str(e))
-    logger.info("API startup complete")
+    logger.info("API startup complete", model_version=model_ctx.model_version)
 
 
 @app.post("/score", response_model=PredictionResponse)
@@ -505,8 +540,12 @@ async def score_transaction(
     decision = "REVIEW"
     fraud_score = 0.5
     try:
+        if ctx.xgb_model is None:
+            raise HTTPException(status_code=503, detail="Model not loaded")
+
+        # The model version is part of the key, so a model swap never serves stale scores.
+        cache_key = f"fraud_score:{ctx.model_version}:{request.user_id}:{request.transaction_id}"
         if ctx.redis_client:
-            cache_key = f"fraud_score:{request.user_id}:{request.transaction_id}"
             try:
                 cached_score = await _run_blocking(ctx.redis_client.get, cache_key)
                 if cached_score:
@@ -515,7 +554,7 @@ async def score_transaction(
                     latency_s = time.time() - start_time
                     latency_ms = int(latency_s * 1000)
                     decision = make_decision(fraud_score)
-                    model_version = "cached"
+                    model_version = ctx.model_version
                     record_metrics = True
                     monitor.record_cache_event(True)
                     
@@ -526,6 +565,7 @@ async def score_transaction(
                         latency_ms=latency_ms,
                         model_version=model_version,
                         explanation=ExplanationResponse(
+                            method="cached",
                             top_features=[],
                             graph_reasoning="",
                             plain_english="Cached result"
@@ -553,30 +593,22 @@ async def score_transaction(
         for name in DEFAULT_FEATURE_ORDER:
             features.setdefault(name, 0.0)
         
-        # 3. Score with XGBoost
-        xgb_score = await score_with_xgboost(features, ctx)
-        
-        # 4. GAT score (placeholder for now)
-        gat_score = None
-        
-        # 5. Ensemble score
-        if gat_score is None:
-            fraud_score = xgb_score
-            model_version = "xgb_only"
-        else:
-            fraud_score = 0.6 * xgb_score + 0.4 * gat_score
-            model_version = "ensemble_v2"
-        
-        # 6. Make decision
+        # 3. Score with XGBoost (the only served model; see module docstring on GAT)
+        try:
+            fraud_score = await score_with_xgboost(features, ctx)
+        except ModelUnavailableError as error:
+            raise HTTPException(status_code=503, detail="Model not loaded") from error
+        model_version = ctx.model_version
+
+        # 4. Make decision
         decision = make_decision(fraud_score)
-        
-        # 7. Generate explanation
+
+        # 5. Generate explanation
         explanation = generate_explanation(features, fraud_score)
-        
-        # 8. Cache result
+
+        # 6. Cache result
         if ctx.redis_client:
             try:
-                cache_key = f"fraud_score:{request.user_id}:{request.transaction_id}"
                 await _run_blocking(ctx.redis_client.setex, cache_key, 900, str(fraud_score))  # 15 min TTL
             except Exception as e:
                 logger.warning("Cache write failed", error=str(e))
@@ -585,7 +617,7 @@ async def score_transaction(
         latency_ms = int(latency_s * 1000)
         record_metrics = True
         
-        # 9. Log for audit (background task)
+        # 7. Log for audit (background task)
         background_tasks.add_task(
             log_prediction,
             request.transaction_id,
@@ -594,7 +626,7 @@ async def score_transaction(
             latency_ms
         )
 
-        # 10. Update metrics (background task)
+        # 8. Update metrics (background task)
         background_tasks.add_task(
             update_metrics,
             ctx,
@@ -641,9 +673,9 @@ async def health_check(ctx: ModelContext = Depends(get_model_context)):
         try:
             await _run_blocking(ctx.redis_client.ping)
             redis_ok = True
-        except:
+        except Exception:
             pass
-    
+
     return HealthResponse(
         status="healthy" if ctx.is_ready else "degraded",
         model_loaded=ctx.xgb_model is not None,
@@ -734,9 +766,8 @@ if __name__ == "__main__":
     import uvicorn
     
     uvicorn.run(
-        "api:app",
-        host="0.0.0.0",
-        port=8000,
-        workers=4,
-        reload=True
+        "ml.serving.api:app",
+        host=os.getenv("HOST", "127.0.0.1"),
+        port=int(os.getenv("PORT", "8000")),
+        workers=int(os.getenv("UVICORN_WORKERS", "1")),
     )

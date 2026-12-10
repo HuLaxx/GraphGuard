@@ -1,7 +1,12 @@
 """
-GraphGuard - Graph Attention Network (GAT) Model
+GraphGuard - Graph Attention Network (GAT) Model  [EXPERIMENTAL, NOT SERVED]
 ==================================================
 File: ml/training/gat_model.py
+
+Status: experimental training code. It has no reproducible training run, no
+benchmark against the tabular baselines and no per-transaction subgraph
+builder, so no API serves it. ``ml/serving/api.py`` refuses to start when
+``GRAPHGUARD_ENABLE_GAT=true``.
 Reference: Specification.md Lines 1625-1705
 
 Goal: Implement Graph Attention Network for fraud detection.

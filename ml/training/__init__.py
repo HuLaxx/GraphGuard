@@ -11,7 +11,6 @@ __all__ = [
     "FEATURE_COLUMNS",
     "FraudGAT",
     "GATTrainer",
-    "EnsembleFraudModel",
 ]
 
 _LEGACY_EXPORTS = {
@@ -19,7 +18,6 @@ _LEGACY_EXPORTS = {
     "FEATURE_COLUMNS": ".baseline_xgboost",
     "FraudGAT": ".gat_model",
     "GATTrainer": ".gat_model",
-    "EnsembleFraudModel": ".ensemble_model",
 }
 
 
