@@ -171,7 +171,10 @@ async def run_load_test(*, base_url: str, path: str, stages: Sequence[Stage], he
 
 
 def evaluate(summaries: List[Dict[str, object]], *, max_error_rate: float,
-             max_p95_ms: Optional[float]) -> List[str]:
+             max_p95_ms: Optional[float], p95_gate_max_concurrency: Optional[int] = None) -> List[str]:
+    """Return gate failures. Errors are gated at every stage; p95 only up to
+    ``p95_gate_max_concurrency`` (beyond it a closed-loop test measures queueing
+    on a saturated worker, which is reported but not gated)."""
     failures = []
     for s in summaries:
         label = f"concurrency {s['concurrency']}"
@@ -179,7 +182,8 @@ def evaluate(summaries: List[Dict[str, object]], *, max_error_rate: float,
             failures.append(f"{label}: {s['server_or_transport_errors']} server/transport errors")
         if s["error_rate"] > max_error_rate:
             failures.append(f"{label}: error rate {s['error_rate']} > {max_error_rate}")
-        if max_p95_ms is not None and s["p95_ms"] is not None and s["p95_ms"] > max_p95_ms:
+        gated = p95_gate_max_concurrency is None or s["concurrency"] <= p95_gate_max_concurrency
+        if gated and max_p95_ms is not None and s["p95_ms"] is not None and s["p95_ms"] > max_p95_ms:
             failures.append(f"{label}: p95 {s['p95_ms']} ms > {max_p95_ms} ms")
     return failures
 
@@ -211,6 +215,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="non-2xx status that does not count as an error (e.g. 429 for a rate-limit run)")
     parser.add_argument("--max-error-rate", type=float, default=0.0)
     parser.add_argument("--max-p95-ms", type=float, default=None)
+    parser.add_argument("--p95-gate-max-concurrency", type=int, default=None,
+                        help="apply --max-p95-ms only to stages at or below this concurrency")
     parser.add_argument("--label", default="legacy POST /score")
     parser.add_argument("--json-out", type=Path)
     parser.add_argument("--md-out", type=Path)
@@ -225,13 +231,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         payload_for=legacy_transaction_payloads(args.seed), warmup=args.warmup, timeout_s=args.timeout,
     ))
     summaries = [r.summary(args.allowed_status) for r in results]
-    failures = evaluate(summaries, max_error_rate=args.max_error_rate, max_p95_ms=args.max_p95_ms)
+    failures = evaluate(summaries, max_error_rate=args.max_error_rate, max_p95_ms=args.max_p95_ms,
+                        p95_gate_max_concurrency=args.p95_gate_max_concurrency)
     report = {
         "scope": SCOPE,
         "label": args.label,
         "target": f"{args.base_url}{args.path}",
         "stages": summaries,
         "gates": {"max_error_rate": args.max_error_rate, "max_p95_ms": args.max_p95_ms,
+                  "p95_gate_max_concurrency": args.p95_gate_max_concurrency,
                   "allowed_statuses": args.allowed_status},
         "passed": not failures,
         "failures": failures,

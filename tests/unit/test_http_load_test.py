@@ -48,6 +48,9 @@ def test_evaluate_gates():
     assert lt.evaluate([ok], max_error_rate=0.0, max_p95_ms=50) == []
     slow = {**ok, "p95_ms": 80.0}
     assert "p95" in lt.evaluate([slow], max_error_rate=0.0, max_p95_ms=50)[0]
+    saturated = {**ok, "concurrency": 32, "p95_ms": 240.0}
+    assert lt.evaluate([ok, saturated], max_error_rate=0.0, max_p95_ms=50, p95_gate_max_concurrency=4) == []
+    assert lt.evaluate([ok, saturated], max_error_rate=0.0, max_p95_ms=50) != []
     broken = {**ok, "server_or_transport_errors": 2, "error_rate": 0.1}
     failures = lt.evaluate([broken], max_error_rate=0.5, max_p95_ms=None)
     assert len(failures) == 1 and "server/transport" in failures[0]
