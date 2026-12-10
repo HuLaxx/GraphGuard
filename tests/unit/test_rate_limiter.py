@@ -162,3 +162,17 @@ def test_redis_limiter_sliding_window_and_fail_open():
 
     allowed, headers = asyncio.run(rl.RedisRateLimiter(BrokenRedis()).is_allowed("k"))
     assert allowed is True and headers == {}  # documented fail-open behaviour
+
+
+def test_new_client_first_request_allowed_with_burst_of_one(monkeypatch):
+    """Regression: a defaultdict bucket stamped after `now` denied the first request."""
+    limiter = rl.InMemoryRateLimiter(requests_per_minute=60, burst_size=1)
+    assert asyncio.run(limiter.is_allowed("fresh"))[0] is True
+    # A clock stepping backwards must not drain the bucket below zero refill.
+    clock = {"now": 5_000.0}
+    monkeypatch.setattr(rl.time, "time", lambda: clock["now"])
+    stepped = rl.InMemoryRateLimiter(requests_per_minute=60, burst_size=2)
+    asyncio.run(stepped.is_allowed("c"))
+    clock["now"] -= 30
+    allowed, headers = asyncio.run(stepped.is_allowed("c"))
+    assert allowed is True and headers["X-RateLimit-Remaining"] == "0"
