@@ -22,8 +22,8 @@ This file tracks fixes for the assessment gaps (evidence, security, CI, docs).
 - [x] Add evidence (screenshot/log) that metrics are exported.
 
 ## Priority 5 — API Consolidation
-- [ ] Choose canonical API (either `ml/serving/api.py` or `api_production.py`).
-- [ ] Update docs accordingly.
+- [x] Choose canonical API: `ml/serving/api.py`. The mock-feature `api_production.py` (and its client `test_api_client.py`) was removed on 2026-12-10.
+- [x] Update docs accordingly (see `ml/README.md` and `docs/IMPROVEMENT_LOG.md`).
 
 ## Priority 6 — Infra Proof
 - [x] Provide `docker-compose up` proof (output/logs).
