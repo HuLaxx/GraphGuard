@@ -12,7 +12,6 @@ import math
 import os
 import time
 from typing import Optional, Dict, Tuple
-from collections import defaultdict
 import asyncio
 
 import structlog
@@ -48,10 +47,10 @@ class InMemoryRateLimiter:
         self.burst_size = burst_size
         self.tokens_per_second = requests_per_minute / 60.0
         
-        # {client_key: (tokens, last_update_time)}
-        self._buckets: Dict[str, Tuple[float, float]] = defaultdict(
-            lambda: (float(burst_size), time.time())
-        )
+        # {client_key: (tokens, last_update_time)}. A plain dict: a defaultdict
+        # factory would stamp a new bucket *after* `now` was read, giving a negative
+        # elapsed time and denying a new client's first request when burst_size=1.
+        self._buckets: Dict[str, Tuple[float, float]] = {}
         self._lock = asyncio.Lock()
     
     async def is_allowed(self, client_key: str) -> Tuple[bool, Dict[str, any]]:
@@ -63,10 +62,10 @@ class InMemoryRateLimiter:
         """
         async with self._lock:
             now = time.time()
-            tokens, last_update = self._buckets[client_key]
-            
-            # Refill tokens based on time elapsed
-            elapsed = now - last_update
+            tokens, last_update = self._buckets.get(client_key, (float(self.burst_size), now))
+
+            # Refill tokens based on time elapsed (never negative, e.g. on clock steps)
+            elapsed = max(0.0, now - last_update)
             tokens = min(
                 self.burst_size,
                 tokens + elapsed * self.tokens_per_second
