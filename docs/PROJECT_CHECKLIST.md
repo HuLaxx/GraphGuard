@@ -24,8 +24,8 @@ Legend:
 
 ## ML / Data Science
 - [x] XGBoost baseline (`ml/training/baseline_xgboost.py`)
-- [x] GAT model training (`ml/training/gat_model.py`)
-- [x] Ensemble model (`ml/training/ensemble_model.py`)
+- [ ] GAT model training (`ml/training/gat_model.py`): experimental, unverified, not served
+- [ ] ~~Ensemble model~~: fixed-weight `ensemble_model.py` removed 2026-12-10 (never trained or benchmarked)
 - [x] SHAP analysis (`ml/explainability/shap_analysis.py`)
 
 ## Serving / API

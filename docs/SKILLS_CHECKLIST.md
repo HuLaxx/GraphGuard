@@ -5,8 +5,7 @@ Purpose: document skills demonstrated by code present in this repo. No performan
 ## ML Engineer
 Evidence (code present):
 - XGBoost training pipeline: `ml/training/baseline_xgboost.py`
-- GAT model training (PyTorch): `ml/training/gat_model.py`
-- Ensemble model: `ml/training/ensemble_model.py`
+- GAT model training (PyTorch, experimental and unverified): `ml/training/gat_model.py`
 - SHAP analysis utilities: `ml/explainability/shap_analysis.py`
 - MLflow tracking artifacts: `mlruns/`
 

@@ -16,14 +16,27 @@ from datetime import datetime
 # Fixtures
 # ============================================
 
+@pytest.fixture(scope="module")
+def synthetic_model_path(tmp_path_factory):
+    """The API returns 503 without a model, so train the small SYNTHETIC serving artifact."""
+    from ml.training.legacy_api_synthetic_model import train
+
+    out = tmp_path_factory.mktemp("legacy-model") / "model.json"
+    train(out, n_rows=1500, seed=42)
+    return out
+
+
 @pytest.fixture
-def api_client():
+def api_client(synthetic_model_path, monkeypatch):
     """Create test client for FastAPI."""
-    os.environ["API_KEY"] = "test-key"
-    from ml.serving.api import app
-    client = TestClient(app)
-    client.headers.update({"X-API-Key": "test-key"})
-    return client
+    monkeypatch.setenv("API_KEY", "test-key")
+    monkeypatch.setenv("XGB_MODEL_PATH", str(synthetic_model_path))
+    import ml.serving.api as api
+
+    monkeypatch.setattr(api, "model_ctx", api.ModelContext())
+    with TestClient(api.app) as client:
+        client.headers.update({"X-API-Key": "test-key"})
+        yield client
 
 
 @pytest.fixture

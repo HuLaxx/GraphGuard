@@ -142,13 +142,13 @@ Beyond a generic analytics dashboard, the project includes a [demo view](fronten
 | :--- | :--- | :--- | :--- |
 | **E-01** | How do events enter the system? | [Producer](data-eng/producers/transaction_ingester.py) · [Consumer](data-eng/consumers/graph_builder.py) | Requires local services |
 | **E-02** | How are patterns represented? | [Neo4j](data-eng/neo4j/) · [Flink](data-eng/flink/) · [Feature repo](data-eng/feast/feature_repo/) | Full pipeline not freshly verified |
-| **E-03** | Where does scoring happen? | [Training](ml/training/train_xgboost_rigorous.py) · [API](ml/serving/api.py) | Model availability varies |
+| **E-03** | Where does scoring happen? | [Training](ml/training/train_xgboost_rigorous.py) · [API](ml/serving/api.py) · [API tests + load test](.github/workflows/legacy-scoring-api.yml) | Synthetic artifact in CI; 503 when no model is loaded |
 | **E-04** | Where are outputs explained? | [SHAP](ml/explainability/shap_analysis.py) · [UI](frontend/src/components/dashboard/shap-chart.tsx) | Not proof of causality |
 | **E-05** | How does a case reach a reviewer? | [GraphQL](backend/graphql/resolvers.py) · [Case page](frontend/src/app/cases/page.tsx) | Case page includes mock data |
 | **E-06** | How does repo-aware RAG work? | [Indexer](ml/serving/rag/indexer.py) · [RAG router](ml/serving/rag/router.py) · [Guide](docs/RAG.md) | Optional providers/settings |
 | **E-07** | What testing exists? | [Python test log](docs/evidence/python-tests-20260124-210720.txt) · [API sample](docs/evidence/api-score-20260124-214043.txt) · [Audit](docs/FINAL_AUDIT.md) | Saved evidence, not live CI |
 
-The saved test log reports **32 Python tests passing on January 24, 2026**; this is dated evidence rather than a current passing badge. The [source audit](docs/FINAL_AUDIT.md) explicitly records **GAT scoring as stubbed** and **Terraform as a template**.
+The saved test log reports **32 Python tests passing on January 24, 2026**; this is dated evidence rather than a current passing badge. The [source audit](docs/FINAL_AUDIT.md) records that **GAT scoring is not served** (the API placeholder was removed and the flag fails closed on 10 December 2026) and that **Terraform is a template**.
 
 ## Open the case locally
 
@@ -219,7 +219,7 @@ Fraud investigation requires disciplined uncertainty: clear model provenance, me
 - [x] Code paths for events, graph features, scoring, explanations and investigation interface.
 - [x] Historical testing, API smoke logs and a source-level [audit](docs/FINAL_AUDIT.md).
 - [x] Explicit separation of mocked UI cases, local services and proposed deployment.
-- [ ] Replace/validate stubbed GAT scoring if that path is part of the intended application.
+- [x] GAT scoring placeholder removed from the API; `GRAPHGUARD_ENABLE_GAT=true` fails closed. A real, fairly benchmarked GAT remains future work.
 - [x] Verified the **local synthetic** registered Kafka→Neo4j→PIT→trained model/SHAP→signed reviewer case path, with repeatable CI [PR #13](https://github.com/HuLaxx/GraphGuard/pull/13). Same broker event in Chromium remains candidate in [PR #15](https://github.com/HuLaxx/GraphGuard/pull/15).
 - [x] Re-ran full CI with **10/10 jobs green** and real Chromium/ingestion artifacts [PR #14](https://github.com/HuLaxx/GraphGuard/pull/14) [CI 44844565253](https://github.com/HuLaxx/GraphGuard/actions/runs/44844565253). Does not imply production readiness.
 - [ ] Evaluate precision, recall, false-positive costs and bias on labeled data before citing performance.
