@@ -112,9 +112,10 @@ Across the two runs, p95 at concurrency 4 was 11.9–20.3 ms and peak throughput
 
 ### Not done / caveats
 
-- `npm full / production advisory inventory` fails on this PR **and on `main`** ([main run 47844601009](https://github.com/HuLaxx/GraphGuard/actions/runs/47844601009)).
-  It is pre-existing, unrelated to this change and already fixed in #21. It is not fixed here, to avoid
-  conflicting lockfile edits.
+- `npm full / production advisory inventory` was red on `main` ([run 47844601009](https://github.com/HuLaxx/GraphGuard/actions/runs/47844601009)) and on this PR.
+  The cause was a critical advisory in the transitive dev dependency `cross-spawn` 7.0.6, plus a low one in `minimatch` 11.0.9.
+  This PR ports the same 6 lockfile lines as #21 (`a60f1c1`), so the two PRs merge cleanly in either order.
+  With that change, head `fda20ef` is green on **all 15 checks**.
 - The legacy API still uses its own feature namespace and does not load the `pit-v1` model or produce real SHAP;
   the hash-pinned pit-v1 path remains the verified research scorer.
 - Not measured: Redis-backed rate limiting across several replicas, and Feast-backed feature latency.
