@@ -20,7 +20,8 @@ The current verified path is a **synthetic, local decision-support research expe
 - `training/gat_model.py` contains an implementation, but graph sampling, reproducible training, validation and comparison with tabular baselines remain **unverified**. No GAT accuracy or GAT-in-production claim.
 - `training/ensemble_model.py` is not a verified real-data ensemble. Its fixed weights are not evidence of optimization.
 - `serving/api.py` is a legacy, separate API/feature namespace. This release does **not** assert that it loads the `pit-v1` model, runs real SHAP, authenticates reviewers or persists a human-reviewed fraud case.
-- MLflow experiment provenance, registry approval/rollback, model drift, public dataset evaluation, cold-start entities, production observability and independent cloud cost governance remain future work.
+- **Registry-backed serving** (local MLflow, synthetic only): the release gate (PR #17) registers each candidate and moves `@champion` only when it clears the policy. [`serving/champion_service.py`](serving/champion_service.py) serves `models:/graphguard-fraud-xgboost-synthetic@champion`. It verifies the gate tag, artifact SHA-256 and signature, and supports hot reload and alias rollback. See [champion serving](../docs/CHAMPION_SERVING.md).
+- A remote MLflow tracking server and artifact store, public dataset evaluation, cold-start entities, production observability and independent cloud cost governance remain future work.
 
 ## Reproduce and review
 
