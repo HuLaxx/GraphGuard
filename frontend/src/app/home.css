@@ -8,7 +8,7 @@
     --gx-graphite-2: #1b1b1f;
     --gx-platinum: #ececef;
     --gx-silver: #a1a1aa;
-    --gx-silver-2: #71717a;
+    --gx-silver-2: #92929c;
     --gx-line: rgba(255, 255, 255, 0.08);
     --gx-line-2: rgba(255, 255, 255, 0.14);
     --gx-hall: #e8cf8f;
@@ -427,8 +427,6 @@
     padding-left: 28px;
     border-left: 1px solid var(--gx-line);
     position: relative;
-    opacity: 0.35;
-    transition: opacity 600ms var(--gx-ease);
 }
 
 .gx-step::before {
@@ -443,8 +441,9 @@
     transition: height 700ms var(--gx-ease);
 }
 
-.gx-step[data-active='true'] {
-    opacity: 1;
+/* Only the heading dims between steps: fading the whole step left its text under 2:1 contrast. */
+.gx-step[data-active='true'] h3 {
+    color: var(--gx-platinum);
 }
 
 .gx-step[data-active='true']::before {
@@ -463,6 +462,8 @@
     font-weight: 400;
     font-size: clamp(2rem, 3.4vw, 2.75rem);
     line-height: 1.05;
+    color: var(--gx-silver-2);
+    transition: color 600ms var(--gx-ease);
 }
 
 .gx-step p {
