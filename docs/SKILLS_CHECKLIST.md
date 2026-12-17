@@ -65,9 +65,9 @@ Tech used in repo:
 Evidence (code present):
 - Next.js UI: `frontend/src/app/`
 - D3 network visualization: `frontend/src/components/dashboard/network-graph.tsx`
-- SHAP chart: `frontend/src/components/dashboard/shap-chart.tsx`
+- SHAP chart: `frontend/src/components/review/verified-shap-chart.tsx`
 - RAG assistant UI: `frontend/src/components/assistant/rag-assistant.tsx`
-- GraphQL client setup: `frontend/src/lib/apollo-client.ts`
+- GraphQL client: `frontend/src/lib/graphql-client.ts`, with states in `frontend/src/lib/panel-state.ts`
 
 Tech used in repo:
-- Next.js, React, TypeScript, D3, Tailwind CSS, Radix UI, Apollo Client, React Query, Zod
+- Next.js, React, TypeScript, D3, Tailwind CSS, Radix UI, React Query, Zod
