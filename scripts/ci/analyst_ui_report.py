@@ -55,7 +55,7 @@ def main() -> None:
         out.append(f"| axe scans, WCAG 2.2 AA and best practice | **{len(axe)} page states, {sum(row['violations'] for row in axe)} violations** |")
         out.append(f"| Text nodes whose contrast axe could not compute | {sum(row['contrastUnknown'] for row in axe)} across all scans |")
     if outage:
-        out.append(f"| Neo4j killed under an open page | shown as down after {outage['detectedMs'] / 1000:.1f} s |")
+        out.append(f"| Neo4j container stopped under an open page | shown as down {outage['detectedMs'] / 1000:.1f} s after it stopped |")
         out.append(f"| Neo4j healthy again | page recovered by itself after {outage['recoveredMs'] / 1000:.1f} s |")
     if axe:
         out += ["", "<details><summary>axe result per page state</summary>", "", "| State | Violations | Rules passed | Contrast unknown |", "| --- | --- | --- | --- |"]
