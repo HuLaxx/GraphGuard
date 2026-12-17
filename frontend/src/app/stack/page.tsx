@@ -179,6 +179,7 @@ export default function TechStackPage() {
     return (
         <div className="min-h-screen bg-transparent">
             <Header />
+            <main id="main" tabIndex={-1} className="outline-none">
 
             {/* Hero */}
             <section className="relative pt-28 pb-16 overflow-hidden">
@@ -224,8 +225,8 @@ export default function TechStackPage() {
                             },
                         ].map((item) => (
                             <div key={item.title} className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-6">
-                                <h3 className="text-lg font-semibold text-zinc-100 mb-2">{item.title}</h3>
-                                <p className="text-sm text-zinc-500">{item.desc}</p>
+                                <h2 className="text-lg font-semibold text-zinc-100 mb-2">{item.title}</h2>
+                                <p className="text-sm text-zinc-400">{item.desc}</p>
                             </div>
                         ))}
                     </div>
@@ -247,7 +248,7 @@ export default function TechStackPage() {
                                 </div>
                                 <div>
                                     <h2 className="text-2xl font-bold text-zinc-100">{category.name}</h2>
-                                    <p className="text-zinc-500">{category.description}</p>
+                                    <p className="text-zinc-400">{category.description}</p>
                                 </div>
                             </div>
 
@@ -266,7 +267,7 @@ export default function TechStackPage() {
                                                 width={24}
                                                 height={24}
                                                 src={getLogoUrl(tool.name)}
-                                                alt={tool.name}
+                                                alt=""
                                                 className="w-6 h-6 opacity-80 group-hover:opacity-100 transition-opacity"
                                                 onError={(e) => {
                                                     (e.target as HTMLImageElement).style.display = 'none';
@@ -278,9 +279,9 @@ export default function TechStackPage() {
                                                 <h3 className="font-semibold text-zinc-100 group-hover:text-zinc-300 transition-colors truncate">
                                                     {tool.name}
                                                 </h3>
-                                                <ExternalLink className="w-3 h-3 text-zinc-600 group-hover:text-zinc-300 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
+                                                <ExternalLink className="w-3 h-3 text-zinc-400 group-hover:text-zinc-300 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
                                             </div>
-                                            <p className="text-sm text-zinc-500 leading-relaxed mt-1">
+                                            <p className="text-sm text-zinc-400 leading-relaxed mt-1">
                                                 {tool.description}
                                             </p>
                                         </div>
@@ -306,7 +307,7 @@ export default function TechStackPage() {
                                 <p className="text-4xl font-bold bg-gradient-to-r from-white to-zinc-500 bg-clip-text text-transparent">
                                     {stat.value}
                                 </p>
-                                <p className="text-zinc-500">{stat.label}</p>
+                                <p className="text-zinc-400">{stat.label}</p>
                             </div>
                         ))}
                     </div>
@@ -326,6 +327,7 @@ export default function TechStackPage() {
                 </div>
             </section>
 
+            </main>
             <Footer />
         </div>
     );

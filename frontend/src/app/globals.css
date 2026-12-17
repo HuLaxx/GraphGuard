@@ -234,13 +234,47 @@ body {
 }
 
 /* Smooth scrolling */
-html {
-    scroll-behavior: smooth;
+@media (prefers-reduced-motion: no-preference) {
+    html {
+        scroll-behavior: smooth;
+    }
+}
+
+/* Ambient loops stop for people who ask for less motion. Content never depends on them. */
+@media (prefers-reduced-motion: reduce) {
+    .animate-pulse,
+    .animate-ping,
+    .animate-spin,
+    .animate-float,
+    .animate-gradient-x,
+    .animate-pulse-glow,
+    .looming-gradient {
+        animation: none;
+    }
+}
+
+.skip-link {
+    position: fixed;
+    top: 0.75rem;
+    left: 0.75rem;
+    z-index: 100;
+    padding: 0.6rem 1rem;
+    border-radius: 0.5rem;
+    background: #fafafa;
+    color: #09090b;
+    font-weight: 600;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.skip-link:focus {
+    opacity: 1;
+    pointer-events: auto;
 }
 
 /* Focus styles */
 :focus-visible {
-    outline: 2px solid rgba(255, 255, 255, 0.5);
+    outline: 2px solid #e4e4e7;
     outline-offset: 2px;
 }
 

@@ -3,7 +3,7 @@ GraphGuard - API Integration Tests
 ====================================
 File: tests/integration/test_api.py
 
-Integration tests for FastAPI and GraphQL endpoints.
+Integration tests for the FastAPI scoring endpoints.
 """
 
 import os
@@ -161,135 +161,8 @@ class TestCaching:
         assert not response2.json().get("cached", False)
 
 
-# ============================================
-# GraphQL Tests
-# ============================================
-
-class TestGraphQL:
-    """Tests for GraphQL API."""
-    
-    @pytest.fixture
-    def graphql_client(self):
-        """Create test client for GraphQL."""
-        os.environ["API_KEY"] = "test-key"
-        from strawberry.fastapi import GraphQLRouter
-        from backend.graphql.resolvers import schema
-        from fastapi import FastAPI, Request
-        from fastapi.testclient import TestClient
-        
-        app = FastAPI()
-        def graphql_context_getter(request: Request):
-            return {"request": request}
-
-        graphql_app = GraphQLRouter(schema, context_getter=graphql_context_getter)
-        app.include_router(graphql_app, prefix="/graphql")
-
-        client = TestClient(app)
-        client.headers.update({"X-API-Key": "test-key"})
-        return client
-    
-    def test_fraud_queue_query(self, graphql_client):
-        """Test fraudQueue query."""
-        query = """
-        query {
-            fraudQueue(limit: 10) {
-                items {
-                    id
-                    fraudScore
-                    status
-                }
-                totalCount
-            }
-        }
-        """
-        
-        response = graphql_client.post(
-            "/graphql",
-            json={"query": query}
-        )
-        
-        assert response.status_code == 200
-        data = response.json()
-        
-        assert "data" in data
-        assert "fraudQueue" in data["data"]
-        assert "items" in data["data"]["fraudQueue"]
-        assert "totalCount" in data["data"]["fraudQueue"]
-    
-    def test_fraud_case_query(self, graphql_client):
-        """Test fraudCase query."""
-        query = """
-        query {
-            fraudCase(id: "case_001") {
-                id
-                fraudScore
-                status
-                priority
-            }
-        }
-        """
-        
-        response = graphql_client.post(
-            "/graphql",
-            json={"query": query}
-        )
-        
-        assert response.status_code == 200
-        data = response.json()
-        
-        assert "data" in data
-        assert "fraudCase" in data["data"]
-    
-    def test_shap_explanation_query(self, graphql_client):
-        """Test shapExplanation query."""
-        query = """
-        query {
-            shapExplanation(transactionId: "txn_001") {
-                transactionId
-                baseValue
-                predictionValue
-                plainEnglish
-                features {
-                    name
-                    shapValue
-                }
-            }
-        }
-        """
-        
-        response = graphql_client.post(
-            "/graphql",
-            json={"query": query}
-        )
-        
-        assert response.status_code == 200
-        data = response.json()
-        
-        assert "data" in data
-        assert "shapExplanation" in data["data"]
-        assert "features" in data["data"]["shapExplanation"]
-    
-    def test_label_case_mutation(self, graphql_client):
-        """Test labelCase mutation."""
-        mutation = """
-        mutation {
-            labelCase(id: "case_001", label: FRAUD, notes: "Test") {
-                id
-                status
-            }
-        }
-        """
-        
-        response = graphql_client.post(
-            "/graphql",
-            json={"query": mutation}
-        )
-        
-        assert response.status_code == 200
-        data = response.json()
-        
-        assert "data" in data
-        assert "labelCase" in data["data"]
+# GraphQL is covered by tests/unit/test_graphql_contract.py and, on real Neo4j,
+# tests/integration/test_graphql_neo4j.py.
 
 
 # ============================================

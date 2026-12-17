@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { Header } from "@/components/layout/header";
 import { Footer } from "@/components/layout/footer";
 import { VerifiedShapChart } from "@/components/review/verified-shap-chart";
+import { PanelLoading } from "@/components/ui/panel-status";
 import {
     allowedReviewActions, fetchSignedReview, readableAction, shortenHash,
     type ReviewAction, type ReviewCase, type ReviewExplanation, type ReviewIdentity,
@@ -21,12 +22,19 @@ function dateLabel(value: string): string {
 }
 
 function HashLine({ label, hash }: { label: string; hash: string }) {
+    const [open, setOpen] = useState(false);
     return (
-        <div className="flex items-center justify-between gap-3 border-b border-white/5 py-2 text-xs last:border-0">
-            <span className="text-zinc-400">{label}</span>
-            <code className="max-w-[60%] truncate font-mono text-zinc-200" title={hash}>
-                {shortenHash(hash, 15)}
-            </code>
+        <div className="flex items-start justify-between gap-3 border-b border-white/5 py-1 text-xs last:border-0">
+            <span className="py-1.5 text-zinc-400">{label}</span>
+            <button
+                type="button"
+                aria-expanded={open}
+                aria-label={`${label} SHA-256, ${open ? "full value" : "shortened"}: ${open ? hash : shortenHash(hash, 15)}`}
+                onClick={() => setOpen(!open)}
+                className="max-w-[65%] break-all rounded py-1.5 text-right font-mono text-zinc-200 underline decoration-dotted decoration-zinc-500 underline-offset-4 hover:decoration-zinc-200"
+            >
+                {open ? hash : shortenHash(hash, 15)}
+            </button>
         </div>
     );
 }
@@ -42,12 +50,23 @@ export default function CasesPage() {
     const [focus, setFocus] = useState<ReviewCase | null>(null);
     const [explanation, setExplanation] = useState<ReviewExplanation | null>(null);
     const [busy, setBusy] = useState(false);
+    const [loadingCase, setLoadingCase] = useState(false);
     const [notice, setNotice] = useState("");
     const [failure, setFailure] = useState("");
 
     const resetMessages = () => { setFailure(""); setNotice(""); };
     const errorText = (error: unknown): string =>
         error instanceof Error ? error.message : "Unexpected local review error";
+
+    /** Tokens last at most an hour. When one expires, say so and return to the sign-in form. */
+    function fail(error: unknown, hint = "") {
+        if (sessionToken && error instanceof Error && error.message.startsWith("401")) {
+            disconnect();
+            setFailure("Your reviewer session has expired or was rejected. Paste a new token to continue.");
+            return;
+        }
+        setFailure(errorText(error) + hint);
+    }
 
     async function loadCase(caseId: string, token: string) {
         const loaded = await fetchSignedReview<ReviewCase>("cases/" + caseId, token);
@@ -115,7 +134,7 @@ export default function CasesPage() {
             setCases(list.cases);
             if (focus) await loadCase(focus.case_id, sessionToken);
         } catch (error) {
-            setFailure(errorText(error));
+            fail(error);
         } finally {
             setBusy(false);
         }
@@ -124,14 +143,17 @@ export default function CasesPage() {
     async function selectCase(caseId: string) {
         resetMessages();
         setBusy(true);
+        setLoadingCase(true);
+        // Clear both: a record must never be shown next to another case's attribution.
+        setFocus(null);
         setExplanation(null);
         try {
             await loadCase(caseId, sessionToken);
         } catch (error) {
-            setFocus(null);
-            setFailure(errorText(error));
+            fail(error);
         } finally {
             setBusy(false);
+            setLoadingCase(false);
         }
     }
 
@@ -154,7 +176,7 @@ export default function CasesPage() {
             setTransactionId("");
             setNotice("Synthetic review case opened; model and explanation hashes verified.");
         } catch (error) {
-            setFailure(errorText(error));
+            fail(error);
         } finally {
             setBusy(false);
         }
@@ -182,7 +204,7 @@ export default function CasesPage() {
             setCases(list.cases);
             setNotice("Human review event recorded and audit chain verified.");
         } catch (error) {
-            setFailure(errorText(error) + " Refresh the case if its version changed.");
+            fail(error, " Refresh the case if its version changed.");
         } finally {
             setBusy(false);
         }
@@ -194,7 +216,7 @@ export default function CasesPage() {
     return (
         <div className="min-h-screen bg-transparent text-zinc-100">
             <Header />
-            <main className="mx-auto max-w-7xl space-y-7 px-4 pb-20 pt-28 sm:px-6">
+            <main id="main" tabIndex={-1} className="mx-auto max-w-7xl space-y-7 px-4 pb-20 pt-28 outline-none sm:px-6">
                 <div className="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-violet-300">
                     <ShieldCheck className="h-4 w-4" />
                     Local evidence workspace
@@ -214,7 +236,7 @@ export default function CasesPage() {
                         </p>
                     </div>
                     <a
-                        href="https://github.com/HuLaxx/GraphGuard/blob/feature/graphguard-local-review-dashboard-2026-11-17/docs/SYNTHETIC_REVIEW_CASES.md"
+                        href="https://github.com/HuLaxx/GraphGuard/blob/main/docs/LOCAL_REVIEW_DASHBOARD.md"
                         target="_blank" rel="noopener noreferrer"
                         className="inline-flex items-center gap-2 self-start rounded-full border border-white/15 px-4 py-2 text-xs font-medium text-zinc-300 transition hover:border-violet-300/50 hover:text-white"
                     >
@@ -229,9 +251,9 @@ export default function CasesPage() {
                         { title: "Action", value: "Signed human review", detail: "Append-only local audit" },
                     ].map((item) => (
                         <div key={item.title} className="rounded-2xl border border-white/10 bg-zinc-900/55 p-4">
-                            <p className="text-xs font-medium text-zinc-500">{item.title}</p>
+                            <p className="text-xs font-medium text-zinc-400">{item.title}</p>
                             <p className="mt-1 text-sm font-semibold text-zinc-100">{item.value}</p>
-                            <p className="mt-2 text-xs text-zinc-500">{item.detail}</p>
+                            <p className="mt-2 text-xs text-zinc-400">{item.detail}</p>
                         </div>
                     ))}
                 </div>
@@ -268,14 +290,14 @@ export default function CasesPage() {
                                     value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)}
                                     placeholder="Paste your short-lived signed local token"
                                     required
-                                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950/80 px-4 py-3 text-sm text-white outline-none placeholder:text-zinc-600 focus:border-violet-400"
+                                    className="w-full rounded-xl border border-zinc-600 bg-zinc-950/80 px-4 py-3 text-sm text-white placeholder:text-zinc-400 focus:border-violet-400"
                                 />
                             </label>
                             <button type="submit" disabled={busy || !tokenDraft.trim()}
                                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-violet-200 px-5 py-3 text-sm font-semibold text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-50">
                                 <ShieldCheck className="h-4 w-4" /> {busy ? "Verifying…" : "Verify signed session"}
                             </button>
-                            <p className="text-xs leading-relaxed text-zinc-500">
+                            <p className="text-xs leading-relaxed text-zinc-400">
                                 Tokens remain in this page&apos;s memory only. They are not saved to
                                 browser storage and are never inserted into a URL.
                             </p>
@@ -324,7 +346,7 @@ export default function CasesPage() {
                                         <input
                                             value={transactionId} onChange={(event) => setTransactionId(event.target.value)}
                                             placeholder="synthetic-transaction-id" maxLength={128} required
-                                            className="w-full rounded-xl border border-zinc-700 bg-black/60 px-3 py-3 text-sm text-white outline-none placeholder:text-zinc-600 focus:border-violet-400"
+                                            className="w-full rounded-xl border border-zinc-600 bg-black/60 px-3 py-3 text-sm text-white placeholder:text-zinc-400 focus:border-violet-400"
                                         />
                                     </label>
                                     <button type="submit" disabled={busy || !transactionId.trim()} className="flex w-full items-center justify-center gap-2 rounded-xl bg-violet-200 px-4 py-3 text-sm font-semibold text-zinc-950 hover:bg-white disabled:opacity-50">
@@ -334,11 +356,11 @@ export default function CasesPage() {
                                 <section className="rounded-3xl border border-white/10 bg-zinc-900/60 p-5" aria-label="Verified synthetic case queue">
                                     <div className="mb-4 flex items-center justify-between">
                                         <h2 className="text-lg font-semibold">Local case queue</h2>
-                                        <span className="text-xs text-zinc-500">Up to 25 recent</span>
+                                        <span className="text-xs text-zinc-400">Up to 25 recent</span>
                                     </div>
                                     <div className="space-y-2">
                                         {cases.length === 0 && (
-                                            <p className="rounded-xl border border-dashed border-zinc-700 p-4 text-sm text-zinc-500">
+                                            <p className="rounded-xl border border-dashed border-zinc-700 p-4 text-sm text-zinc-400">
                                                 No verified cases in this local ledger. Open one using an accepted synthetic transaction ID.
                                             </p>
                                         )}
@@ -352,10 +374,10 @@ export default function CasesPage() {
                                                         : "border-white/5 bg-black/30 hover:border-white/20") }>
                                                 <span className="flex items-center justify-between gap-2">
                                                     <span className="truncate font-mono text-xs text-zinc-100">{shortenHash(item.case_id, 16)}</span>
-                                                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                                                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
                                                 </span>
                                                 <span className="mt-2 block text-xs text-zinc-400">{item.status.replace(/_/g, " ")}</span>
-                                                <span className="mt-1 block truncate text-[11px] text-zinc-500">{item.transaction_id}</span>
+                                                <span className="mt-1 block truncate text-[11px] text-zinc-400">{item.transaction_id}</span>
                                             </button>
                                         ))}
                                     </div>
@@ -363,7 +385,12 @@ export default function CasesPage() {
                             </div>
 
                             <div className="space-y-5">
-                                {!focus && (
+                                {loadingCase && (
+                                    <div className="rounded-3xl border border-white/10 bg-zinc-900/60 p-5 sm:p-7">
+                                        <PanelLoading label="Loading the case and checking its hashes" rows={6} />
+                                    </div>
+                                )}
+                                {!focus && !loadingCase && (
                                     <div className="flex min-h-[300px] flex-col items-center justify-center gap-3 rounded-3xl border border-dashed border-white/15 bg-zinc-900/35 p-8 text-center">
                                         <Activity className="h-7 w-7 text-violet-300" />
                                         <h2 className="text-xl font-semibold text-white">Select an investigation</h2>
@@ -385,21 +412,21 @@ export default function CasesPage() {
                                                 <div className="rounded-xl border border-white/5 bg-black/30 p-4">
                                                     <p className="text-xs text-zinc-400">Model output</p>
                                                     <p className="mt-2 text-2xl font-semibold text-white tabular-nums">{(focus.evidence.score * 100).toFixed(1)}%</p>
-                                                    <p className="text-[11px] text-zinc-500">Uncalibrated, synthetic only</p>
+                                                    <p className="text-[11px] text-zinc-400">Uncalibrated, synthetic only</p>
                                                 </div>
                                                 <div className="rounded-xl border border-white/5 bg-black/30 p-4">
                                                     <p className="text-xs text-zinc-400">Review version</p>
                                                     <p className="mt-2 text-2xl font-semibold text-white tabular-nums">{focus.version}</p>
-                                                    <p className="text-[11px] text-zinc-500">Optimistic write control</p>
+                                                    <p className="text-[11px] text-zinc-400">Optimistic write control</p>
                                                 </div>
                                                 <div className="rounded-xl border border-white/5 bg-black/30 p-4">
                                                     <p className="text-xs text-zinc-400">Audit events</p>
                                                     <p className="mt-2 text-2xl font-semibold text-white tabular-nums">{focus.events.length}</p>
-                                                    <p className="text-[11px] text-zinc-500">Signed local event chain</p>
+                                                    <p className="text-[11px] text-zinc-400">Signed local event chain</p>
                                                 </div>
                                             </div>
                                             <div className="mt-5 rounded-2xl border border-white/10 bg-black/25 p-4">
-                                                <p className="mb-2 text-xs font-semibold text-zinc-200">Provenance · click hash for full value</p>
+                                                <p className="mb-2 text-xs font-semibold text-zinc-200">Provenance. Select a hash to see it in full</p>
                                                 <HashLine label="Source event" hash={focus.evidence.source_payload_sha256} />
                                                 <HashLine label="PIT snapshot" hash={focus.evidence.feature_snapshot_sha256} />
                                                 <HashLine label="Trained model" hash={focus.evidence.model_sha256} />
@@ -438,14 +465,14 @@ export default function CasesPage() {
                                                         <span aria-hidden="true" className="absolute -left-1 top-1 h-2 w-2 rounded-full bg-violet-300" />
                                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                                             <p className="text-sm font-medium text-white">{event.action.replace(/_/g, " ")}</p>
-                                                            <time className="text-xs text-zinc-500">{dateLabel(event.created_at_utc)}</time>
+                                                            <time className="text-xs text-zinc-400">{dateLabel(event.created_at_utc)}</time>
                                                         </div>
                                                         <p className="mt-1 text-xs text-zinc-400">Signed {event.reviewer_role}: {event.reviewer_id} · State: {event.state_after.replace(/_/g, " ")}</p>
-                                                        <p className="mt-1 break-all font-mono text-[10px] text-zinc-600">Event #{event.sequence} · previous SHA-256 {shortenHash(event.previous_event_sha256, 16)}</p>
+                                                        <p className="mt-1 break-all font-mono text-[10px] text-zinc-400">Event #{event.sequence} · previous SHA-256 {shortenHash(event.previous_event_sha256, 16)}</p>
                                                     </li>
                                                 ))}
                                             </ol>
-                                            <p className="mt-3 flex items-start gap-2 text-xs leading-relaxed text-zinc-500">
+                                            <p className="mt-3 flex items-start gap-2 text-xs leading-relaxed text-zinc-400">
                                                 <LockKeyhole className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                                                 Events are checked against the local keyed hash chain. This is not an independently anchored or regulator-certified audit ledger.
                                             </p>

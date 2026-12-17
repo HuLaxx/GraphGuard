@@ -72,7 +72,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
                         {process.env.NODE_ENV === "development" && this.state.error && (
                             <details className="mb-6 text-left">
-                                <summary className="text-zinc-500 text-xs cursor-pointer hover:text-zinc-400">
+                                <summary className="text-zinc-400 text-xs cursor-pointer hover:text-zinc-400">
                                     Error details (dev only)
                                 </summary>
                                 <pre className="mt-2 p-3 bg-zinc-950 rounded-lg text-xs text-red-400 overflow-auto max-h-32">

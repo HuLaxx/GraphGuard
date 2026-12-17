@@ -60,3 +60,7 @@ secrets/
 
 # Local synthetic source ledger (contains transaction content)
 .local/
+
+# Analyst UI browser suite output
+frontend/analyst-evidence/
+frontend/test-results/

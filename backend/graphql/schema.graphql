@@ -1,0 +1,137 @@
+type DashboardMetrics {
+  totalTransactions: Int!
+
+  """Share of transactions scored at or above the case threshold."""
+  fraudRate: Float!
+  autoApproved: Int!
+  autoDeclined: Int!
+  pendingReview: Int!
+
+  """Null: not measured by this service."""
+  avgLatencyMs: Float
+
+  """Null: not measured by this service."""
+  p99LatencyMs: Float
+
+  """Null: there are no verified outcomes to measure accuracy against."""
+  modelAccuracy: Float
+}
+
+"""Date with time (isoformat)"""
+scalar DateTime
+
+type FraudCase {
+  id: ID!
+  transactionId: ID!
+  fraudScore: Float!
+  status: FraudStatus!
+  priority: Priority!
+  amountVal: Float
+  currencyCode: String
+  userId: String
+  merchantName: String
+  assignedToId: String
+  createdAt: DateTime
+}
+
+enum FraudLabel {
+  FRAUD
+  LEGITIMATE
+  NEEDS_MORE_INFO
+}
+
+type FraudQueueConnection {
+  items: [FraudCase!]!
+  totalCount: Int!
+  pageInfo: PageInfo!
+}
+
+enum FraudStatus {
+  PENDING
+  IN_REVIEW
+  RESOLVED_FRAUD
+  RESOLVED_LEGITIMATE
+  ESCALATED
+}
+
+type GraphEdge {
+  source: ID!
+  target: ID!
+  type: String!
+  amount: Float
+}
+
+type GraphNode {
+  id: ID!
+  type: String!
+  label: String!
+  riskScore: Float!
+  isFlagged: Boolean!
+}
+
+type Mutation {
+  labelCase(id: ID!, label: FraudLabel!, notes: String = null): FraudCase!
+  escalateCase(id: ID!, reason: String!): FraudCase!
+  assignCase(caseId: ID!, investigatorId: ID!): FraudCase!
+  blockUser(userId: ID!, reason: String!): User!
+}
+
+type PageInfo {
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+}
+
+enum Priority {
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+type Query {
+  """Transactions at or above the case threshold, newest first."""
+  fraudQueue(status: FraudStatus = null, limit: Int! = 50, offset: Int! = 0): FraudQueueConnection
+  fraudCase(id: ID!): FraudCase
+
+  """
+  The user's merchants and devices and, at two hops, users who share those devices.
+  """
+  suspiciousSubgraph(userId: ID!, hops: Int! = 2): TransactionGraph
+
+  """Rule-based explanation; null when the transaction does not exist."""
+  shapExplanation(transactionId: ID!): ShapExplanation
+  dashboardMetrics: DashboardMetrics
+}
+
+type ShapExplanation {
+  transactionId: ID!
+
+  """How the features were produced. Always `heuristic-rules` here."""
+  method: String!
+  predictionValue: Float!
+  features: [ShapFeature!]!
+  plainEnglish: String!
+}
+
+type ShapFeature {
+  name: String!
+  value: Float!
+
+  """Fixed rule weight, not a Shapley value; see `method`."""
+  shapValue: Float!
+  importance: Float!
+  impact: String!
+  description: String!
+}
+
+type TransactionGraph {
+  nodes: [GraphNode!]!
+  edges: [GraphEdge!]!
+  nodeCount: Int!
+  edgeCount: Int!
+}
+
+type User {
+  id: ID!
+  createdAt: DateTime
+  isBlocked: Boolean!
+}
