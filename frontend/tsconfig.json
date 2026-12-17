@@ -55,6 +55,7 @@
     "node_modules",
     "project-guide",
     "e2e",
-    "playwright.project-guide.config.ts"
+    "playwright.project-guide.config.ts",
+    "playwright.analyst.config.ts"
   ]
 }

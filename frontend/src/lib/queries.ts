@@ -1,21 +1,23 @@
-import { gql } from "@apollo/client";
+/** Checked against backend/graphql/schema.graphql by queries.test.ts. */
 
-export const GET_DASHBOARD_DATA = gql`
-  query GetDashboardData {
+export const DASHBOARD_METRICS = /* GraphQL */ `
+  query DashboardMetrics {
     dashboardMetrics {
       totalTransactions
       fraudRate
       autoApproved
       autoDeclined
       pendingReview
-      avgLatencyMs
       p99LatencyMs
-      modelAccuracy
     }
+  }
+`;
+
+export const FRAUD_QUEUE = /* GraphQL */ `
+  query FraudQueue {
     fraudQueue(limit: 20, status: PENDING) {
       items {
         id
-        transactionId
         userId
         merchantName
         amountVal
@@ -30,31 +32,9 @@ export const GET_DASHBOARD_DATA = gql`
   }
 `;
 
-export const GET_CASE_DETAILS = gql`
-  query GetCaseDetails($id: ID!) {
-    fraudCase(id: $id) {
-      id
-      transactionId
-      userId
-      amountVal
-      currencyCode
-      fraudScore
-      status
-      priority
-      createdAt
-      transaction {
-        id
-        amount
-        timestamp
-        decision
-      }
-    }
-  }
-`;
-
-export const GET_SUSPICIOUS_SUBGRAPH = gql`
-  query GetSuspiciousSubgraph($userId: ID!, $hops: Int) {
-    suspiciousSubgraph(userId: $userId, hops: $hops) {
+export const SUSPICIOUS_SUBGRAPH = /* GraphQL */ `
+  query SuspiciousSubgraph($userId: ID!) {
+    suspiciousSubgraph(userId: $userId, hops: 2) {
       nodes {
         id
         type
@@ -72,17 +52,15 @@ export const GET_SUSPICIOUS_SUBGRAPH = gql`
   }
 `;
 
-export const GET_SHAP_EXPLANATION = gql`
-  query GetShapExplanation($transactionId: ID!) {
+export const CASE_EXPLANATION = /* GraphQL */ `
+  query CaseExplanation($transactionId: ID!) {
     shapExplanation(transactionId: $transactionId) {
-      baseValue
-      predictionValue
+      method
       plainEnglish
       features {
         name
         value
         shapValue
-        importance
         impact
         description
       }
@@ -90,7 +68,7 @@ export const GET_SHAP_EXPLANATION = gql`
   }
 `;
 
-export const LABEL_CASE_MUTATION = gql`
+export const LABEL_CASE = /* GraphQL */ `
   mutation LabelCase($id: ID!, $label: FraudLabel!, $notes: String) {
     labelCase(id: $id, label: $label, notes: $notes) {
       id

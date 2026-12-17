@@ -28,7 +28,7 @@ This document is an evidence-first inventory of what exists in the repo. It does
 ### Frontend
 - Next.js app: `frontend/src/app/`
 - D3 network graph: `frontend/src/components/dashboard/network-graph.tsx`
-- SHAP chart: `frontend/src/components/dashboard/shap-chart.tsx`
+- SHAP chart: `frontend/src/components/review/verified-shap-chart.tsx`
 
 ### Infrastructure
 - Local stack: `docker-compose.yml`

@@ -12,7 +12,7 @@ export default function HomePage() {
     return (
         <div className="min-h-screen bg-transparent">
             <Header />
-            <main className="gx">
+            <main id="main" tabIndex={-1} className="gx outline-none">
                 <section className="gx-hero">
                     <div className="gx-wrap gx-hero__grid">
                         <div>

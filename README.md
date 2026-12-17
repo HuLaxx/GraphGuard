@@ -23,7 +23,7 @@ A graph-informed fraud investigation project exploring **event ingestion, relati
 - [PR #14](https://github.com/HuLaxx/GraphGuard/pull/14): **10/10 green full CI jobs** on [exact commit `868b7584`](https://github.com/HuLaxx/GraphGuard/actions/runs/44844565253), including real Kafka/Avro/Schema Registry/Neo4j, leakage-safe PIT features, a SHA-pinned tabular model, genuine native SHAP, signed local human case, **real Chromium analyst/admin review**, npm full-tree high/critical audit and security scan.
 - [PR #15](https://github.com/HuLaxx/GraphGuard/pull/15) adds **one new same-event Kafka→Chromium runner** and a real signed local p50/p95 benchmark. **Pending GitHub Actions verification**: do not claim passed or increase the readiness percentage until there are green exact-head CI results.
 - [Synthetic research model card](docs/MODEL_CARD.md): XGBoost test PR-AUC 0.7650, **test FPR 9.375%** despite a validation FPR target of 5%; no real-world fraud accuracy, fairness, or automated decision claims.
-- [Run the signed local analyst desk](docs/LOCAL_REVIEW_DASHBOARD.md) · [Source-to-case architecture](docs/VERIFIED_ARCHITECTURE.md) · [Live evidence register](docs/EVIDENCE_REGISTER.md). The publicly hosted GraphQL demo is **illustrative** and is **not** the signed Python case service.
+- [Run the signed local analyst desk](docs/LOCAL_REVIEW_DASHBOARD.md) · [Source-to-case architecture](docs/VERIFIED_ARCHITECTURE.md) · [Live evidence register](docs/EVIDENCE_REGISTER.md). The hosted GraphQL dashboard has no database behind it, so it shows setup steps instead of cases. It is **not** the signed Python case service.
 
 **Still required for genuine 100/100 release readiness:** independent licensed data with defensible cold-start labels, enterprise OIDC/MFA and audited retention, independently anchored case audit, tested production load/alerts/rollback, reviewed infrastructure cost and approved deployment/teardown, external security and model review, and explicit merge approvals. None are implied by local synthetic CI.
 ## Case opening / One event is not the whole story
@@ -88,7 +88,7 @@ SHAP tooling and explanatory charts make model contributions inspectable; an exp
 
 **05 / What should the analyst review?**
 
-The new signed **local** analyst case UI reads real synthetic case records, SHAP values and review history from the verified FastAPI review service. The separate GraphQL demo may still be illustrative.
+The new signed **local** analyst case UI reads real synthetic case records, SHAP values and review history from the verified FastAPI review service. The separate GraphQL dashboard at `/demo` reads a local Neo4j graph; [CI](.github/workflows/analyst-ui.yml) runs it against a real container, including an outage.
 
 [Signed case desk](frontend/src/app/cases/page.tsx) · [Review API](ml/review/app.py) · [Local quickstart](docs/LOCAL_REVIEW_DASHBOARD.md)
 
@@ -117,16 +117,16 @@ This is a **synthetic-only review system**, not a deployed fraud classifier, a r
 <div align="center">
 <img src="docs/assets/graphguard-demo.gif" width="86%" alt="Existing GraphGuard demo animation; an interface preview, not evidence of a connected live backend" />
 
-<sub>Legacy illustrative demo capture, **not** a screenshot of the newer signed local analyst case desk. The separate GraphQL demo can show illustrative/fallback data.</sub>
+<sub>Legacy illustrative demo capture, **not** a screenshot of the newer signed local analyst case desk. It also predates the current GraphQL dashboard, which has no fallback data.</sub>
 </div>
 
-Beyond a generic analytics dashboard, the project includes a [demo view](frontend/src/app/demo/page.tsx), [case investigation page](frontend/src/app/cases/page.tsx), [network graph](frontend/src/components/dashboard/network-graph.tsx), [SHAP component](frontend/src/components/dashboard/shap-chart.tsx) and [local-first RAG assistant](frontend/src/components/assistant/rag-assistant.tsx).
+Beyond a generic analytics dashboard, the project includes a [demo view](frontend/src/app/demo/page.tsx), [case investigation page](frontend/src/app/cases/page.tsx), [network graph](frontend/src/components/dashboard/network-graph.tsx), [SHAP component](frontend/src/components/review/verified-shap-chart.tsx) and [local-first RAG assistant](frontend/src/components/assistant/rag-assistant.tsx).
 
 ### Hosted demo ≠ full local stack
 
 | Where | What's represented |
 | :--- | :--- |
-| **Hosted project website** | Lightweight frontend experience; mocked/fallback data is possible. Current live integration was **not** independently checked for this README refresh. |
+| **Hosted project website** | Frontend only. With no API behind it, `/demo` says so and shows how to run it locally; it has no mock cases. The live site was **not** independently checked. |
 | **Signed local analyst desk (`/cases`)** | Uses locally generated synthetic transactions, a real trained model, native SHAP values and short-lived signed demo reviewer identities. Runs **only in local development**; no publicly hosted case API. |
 | **Local Docker services** | Compose files for PostgreSQL, Neo4j, Kafka, Flink and monitoring. Services require local resources and configuration. |
 | **Python API and frontend** | Started separately; scoring, graph, model and RAG capabilities depend on credentials, services and available artifacts. |
@@ -143,8 +143,8 @@ Beyond a generic analytics dashboard, the project includes a [demo view](fronten
 | **E-01** | How do events enter the system? | [Producer](data-eng/producers/transaction_ingester.py) · [Consumer](data-eng/consumers/graph_builder.py) | Requires local services |
 | **E-02** | How are patterns represented? | [Neo4j](data-eng/neo4j/) · [Flink](data-eng/flink/) · [Feature repo](data-eng/feast/feature_repo/) | Full pipeline not freshly verified |
 | **E-03** | Where does scoring happen? | [Training](ml/training/train_xgboost_rigorous.py) · [API](ml/serving/api.py) | Model availability varies |
-| **E-04** | Where are outputs explained? | [SHAP](ml/explainability/shap_analysis.py) · [UI](frontend/src/components/dashboard/shap-chart.tsx) | Not proof of causality |
-| **E-05** | How does a case reach a reviewer? | [GraphQL](backend/graphql/resolvers.py) · [Case page](frontend/src/app/cases/page.tsx) | Case page includes mock data |
+| **E-04** | Where are outputs explained? | [Native SHAP](ml/explainability/verified_shap.py) · [UI](frontend/src/components/review/verified-shap-chart.tsx) | Not proof of causality |
+| **E-05** | How does a case reach a reviewer? | [GraphQL](backend/graphql/resolvers.py) · [Case page](frontend/src/app/cases/page.tsx) · [states, outage and axe in CI](.github/workflows/analyst-ui.yml) | Synthetic cases; local only |
 | **E-06** | How does repo-aware RAG work? | [Indexer](ml/serving/rag/indexer.py) · [RAG router](ml/serving/rag/router.py) · [Guide](docs/RAG.md) | Optional providers/settings |
 | **E-07** | What testing exists? | [Python test log](docs/evidence/python-tests-20260124-210720.txt) · [API sample](docs/evidence/api-score-20260124-214043.txt) · [Audit](docs/FINAL_AUDIT.md) | Saved evidence, not live CI |
 
