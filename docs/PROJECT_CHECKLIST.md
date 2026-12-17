@@ -39,7 +39,7 @@ Legend:
 - [x] Next.js app (`frontend/src/app/`)
 - [x] Dashboard components (`frontend/src/components/dashboard/`)
 - [x] D3 network graph (`frontend/src/components/dashboard/network-graph.tsx`)
-- [x] SHAP chart (`frontend/src/components/dashboard/shap-chart.tsx`)
+- [x] SHAP chart (`frontend/src/components/review/verified-shap-chart.tsx`)
 - [x] RAG assistant UI (`frontend/src/components/assistant/rag-assistant.tsx`)
 
 ## Tests & Evidence
