@@ -51,8 +51,8 @@ test("outage: old cases stay marked stale, a failed decision is not shown as sav
   await open(page, "/demo");
   await expect(caseButton(page, "syn-txn-001")).toBeVisible();
   try {
+    const downAt = Date.now(); // Includes the container's own shutdown: the page may notice before it ends.
     store("DOWN");
-    const downAt = Date.now();
     await expect(banner(page)).toHaveAttribute("data-connection", "degraded", { timeout: 45_000 });
     const detectedMs = Date.now() - downAt;
     await expect(banner(page).getByRole("status")).toContainText("The case database is down");
