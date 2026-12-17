@@ -86,7 +86,8 @@ jobs:
       - name: Browser suite with a real database outage
         working-directory: frontend
         env:
-          E2E_STORE_DOWN: ${{ env.COMPOSE }} kill neo4j
+          # stop, not kill: SIGKILL leaves a PID file that keeps the same container from restarting.
+          E2E_STORE_DOWN: ${{ env.COMPOSE }} stop --timeout 20 neo4j
           E2E_STORE_UP: ${{ env.COMPOSE }} up -d --wait neo4j
           E2E_STORE_SEED: python -m backend.graphql.seed_synthetic
           E2E_STORE_CLEAR: python -m backend.graphql.seed_synthetic --clear-only
