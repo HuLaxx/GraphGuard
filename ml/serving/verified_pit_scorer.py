@@ -123,6 +123,34 @@ class VerifiedSyntheticScorer:
             raise ScoringContractError("Model returned invalid probability")
         return probability
 
+    def score_features(self, values: dict) -> dict:
+        """Score an explicit `pit-v1+current-amount-v1` feature vector.
+
+        Used by the stateless HTTP scoring service, where the caller has
+        already computed point-in-time features. The exact allowlist must be
+        supplied (no missing, extra, non-numeric or non-finite values), so an
+        upstream feature contract change fails closed instead of silently
+        scoring a partial vector. Output is a research probability only.
+        """
+        if not isinstance(values, dict) or set(values) != set(FEATURE_COLUMNS):
+            raise ScoringContractError("Feature allowlist/version does not match trained model")
+        for name in FEATURE_COLUMNS:
+            value = values[name]
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ScoringContractError(f"Invalid feature value: {name}")
+        if values["current_amount"] <= 0:
+            raise ScoringContractError("Invalid current amount")
+        return {
+            "score": self._probability(values),
+            "score_type": "UNCALIBRATED_SYNTHETIC_MODEL_PROBABILITY",
+            "status": RESEARCH_STATUS,
+            "model_name": self.model_name,
+            "model_input_version": self.input_version,
+            "feature_version": self.feature_version,
+            "manifest_sha256": self.manifest_sha256,
+            "model_sha256": self.model_sha256,
+        }
+
     def score(self, connection: sqlite3.Connection, transaction_id: str) -> dict:
         if not isinstance(transaction_id, str) or not transaction_id.strip():
             raise ScoringContractError("Transaction ID required")

@@ -1,0 +1,4 @@
+# Scoring service unit tests + Helm chart render tests (CPU-only, synthetic).
+-r requirements-review-ci.txt
+prometheus-client>=0.20,<1.0
+pyyaml>=6.0,<7.0

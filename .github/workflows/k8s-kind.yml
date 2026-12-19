@@ -1,0 +1,363 @@
+name: Scoring service on Kubernetes (kind)
+
+# Builds the synthetic scoring-service image, deploys it with the Helm chart to
+# a throwaway kind cluster on the GitHub runner, and proves:
+#   * unit + chart policy tests pass, `helm lint --strict` and kubeconform are clean;
+#   * the release becomes Ready and `helm test` passes inside the cluster;
+#   * auth, validation, determinism and /metrics work through the NodePort;
+#   * synthetic p50/p95/p99 latency over the Service (kind on a shared runner);
+#   * a `kubectl rollout restart` under live traffic drops zero requests;
+#   * a release with a wrong model-manifest pin never becomes Ready.
+# Results are posted as one PR comment (updated in place). No cloud resources.
+
+on:
+  pull_request:
+    paths:
+      - "ml/serving/**"
+      - "ml/training/pit_baselines.py"
+      - "data-eng/consumers/**"
+      - "infrastructure/helm/**"
+      - "infrastructure/kind/**"
+      - "infrastructure/scoring-service/**"
+      - "tests/unit/test_scoring_service.py"
+      - "tests/k8s/**"
+      - "requirements-scoring-ci.txt"
+      - "requirements-review-ci.txt"
+      - "requirements-ml-ci.txt"
+      - ".github/workflows/k8s-kind.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: k8s-kind-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HELM_VERSION: v3.17.3
+  KUBECONFORM_VERSION: v0.6.7
+  KIND_VERSION: v0.27.0
+  CHART: infrastructure/helm/graphguard-scoring
+  # Syntactically valid placeholder pin, used only for lint/render (never deployed).
+  RENDER_PIN: "0000000000000000000000000000000000000000000000000000000000000000"
+
+jobs:
+  unit-and-chart:
+    name: Scoring service tests + Helm chart policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install CPU-only test dependencies
+        run: python -m pip install -r requirements-scoring-ci.txt
+      - name: Pytest (service, scorer parity, chart render policy)
+        env:
+          GRAPHGUARD_REQUIRE_HELM: "1"
+        run: |
+          mkdir -p .local/k8s-report
+          set -o pipefail
+          python -m pytest tests/unit/test_scoring_service.py tests/unit/test_verified_pit_scorer.py \
+            tests/k8s/test_helm_chart.py -v --junitxml=.local/k8s-report/pytest.xml 2>&1 \
+            | tee .local/k8s-report/pytest.log
+      - name: helm lint --strict
+        if: always()
+        run: |
+          set -o pipefail
+          helm lint --strict "$CHART" --set model.manifestSha256="$RENDER_PIN" 2>&1 | tee .local/k8s-report/helm-lint.log
+      - name: kubeconform (strict schema validation of rendered manifests)
+        if: always()
+        run: |
+          set -o pipefail
+          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin kubeconform
+          {
+            helm template gg "$CHART" --set model.manifestSha256="$RENDER_PIN"
+            echo "---"
+            helm template gg "$CHART" --set model.manifestSha256="$RENDER_PIN" \
+              --set autoscaling.enabled=true --set networkPolicy.enabled=true \
+              --set service.type=NodePort --set service.nodePort=30080
+          } | kubeconform -strict -summary -kubernetes-version 1.30.0 2>&1 | tee .local/k8s-report/kubeconform.log
+      - name: Summarise
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, xml.etree.ElementTree as ET
+          from pathlib import Path
+          out = Path(".local/k8s-report")
+          summary = {}
+          xml = out / "pytest.xml"
+          if xml.exists():
+              suite = ET.parse(xml).getroot()
+              suite = suite if suite.tag == "testsuite" else suite.find("testsuite")
+              summary["pytest"] = {k: int(suite.get(k, 0)) for k in ("tests", "failures", "errors", "skipped")}
+              summary["pytest"]["seconds"] = float(suite.get("time", 0))
+          (out / "unit-summary.json").write_text(json.dumps(summary, indent=2))
+          print(json.dumps(summary, indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: k8s-unit-report
+          path: .local/k8s-report/
+          retention-days: 14
+
+  kind-deploy:
+    name: Helm deploy to kind + smoke, latency, rollout
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      IMAGE: graphguard-scoring:ci-${{ github.sha }}
+      NS: graphguard
+      REPORT: .local/k8s-report
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Prepare report directory
+        run: mkdir -p "$REPORT"
+      - name: Build image (trains the deterministic synthetic model in a build stage)
+        run: |
+          set -o pipefail
+          DOCKER_BUILDKIT=1 docker build --progress=plain \
+            -f infrastructure/scoring-service/Dockerfile \
+            --build-arg GIT_SHA="${GITHUB_SHA}" -t "$IMAGE" . 2>&1 | tee "$REPORT/docker-build.log"
+          docker image inspect "$IMAGE" --format '{{.Size}}' > "$REPORT/image-size-bytes.txt"
+          PIN=$(docker run --rm --entrypoint sha256sum "$IMAGE" /opt/graphguard/model/manifest.json | cut -d' ' -f1)
+          echo "$PIN" | grep -Eq '^[0-9a-f]{64}$'
+          echo "$PIN" > "$REPORT/manifest-sha256.txt"
+          echo "MANIFEST_SHA256=$PIN" >> "$GITHUB_ENV"
+          docker run --rm --entrypoint id "$IMAGE" | tee "$REPORT/image-user.txt"
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          version: ${{ env.KIND_VERSION }}
+          cluster_name: graphguard
+          config: infrastructure/kind/kind-config.yaml
+          wait: 120s
+      - name: Load image and create API-key Secret
+        run: |
+          kind load docker-image "$IMAGE" --name graphguard
+          kubectl create namespace "$NS"
+          API_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(36))')
+          echo "::add-mask::$API_KEY"
+          echo "GRAPHGUARD_API_KEY=$API_KEY" >> "$GITHUB_ENV"
+          kubectl -n "$NS" create secret generic scoring-api-key --from-literal=api-key="$API_KEY" >/dev/null
+          kubectl version | tee "$REPORT/kubectl-version.txt"
+      - name: helm upgrade --install --wait
+        run: |
+          set -o pipefail
+          START=$(date +%s)
+          helm upgrade --install gg "$CHART" -n "$NS" --wait --timeout 5m \
+            --set image.repository=graphguard-scoring --set image.tag="ci-${GITHUB_SHA}" \
+            --set image.pullPolicy=Never --set model.manifestSha256="$MANIFEST_SHA256" \
+            --set auth.existingSecret=scoring-api-key \
+            --set service.type=NodePort --set service.nodePort=30080 \
+            --set exposePodName=true 2>&1 | tee "$REPORT/helm-install.log"
+          echo $(( $(date +%s) - START )) > "$REPORT/install-seconds.txt"
+          kubectl -n "$NS" get deploy,rs,pods,svc,pdb -o wide | tee "$REPORT/resources.txt"
+      - name: helm test (in-cluster smoke via ClusterIP)
+        run: |
+          set -o pipefail
+          helm test gg -n "$NS" --logs --timeout 3m 2>&1 | tee "$REPORT/helm-test.log"
+      - name: Smoke + synthetic latency through the NodePort Service
+        run: |
+          python -m ml.serving.scoring_smoke --base-url http://127.0.0.1:30080 \
+            --expect-manifest-sha256 "$MANIFEST_SHA256" \
+            --latency-requests 500 --concurrency 4 \
+            --evidence "$REPORT/nodeport-smoke.json" > "$REPORT/nodeport-smoke.log" 2>&1 \
+            || { cat "$REPORT/nodeport-smoke.log"; exit 1; }
+          cat "$REPORT/nodeport-smoke.log"
+          python - "$REPORT/nodeport-smoke.json" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          assert r["result"] == "PASS"
+          lat = r["latency"]
+          assert lat["succeeded"] == 500 and lat["failed"] == 0
+          assert len(lat["served_by_pod_counts"]) == 2, lat["served_by_pod_counts"]
+          print("PASS: 500/500 synthetic requests, both replicas served traffic")
+          PY
+      - name: Rolling restart under live traffic must drop zero requests
+        run: |
+          python -m ml.serving.scoring_smoke --base-url http://127.0.0.1:30080 \
+            --skip-functional --soak-seconds 90 --concurrency 2 \
+            --evidence "$REPORT/rollout-soak.json" > "$REPORT/rollout-soak.log" 2>&1 &
+          SOAK=$!
+          sleep 8
+          kubectl -n "$NS" rollout restart deploy/gg-graphguard-scoring
+          kubectl -n "$NS" rollout status deploy/gg-graphguard-scoring --timeout 180s 2>&1 | tee "$REPORT/rollout-status.log"
+          wait $SOAK || { cat "$REPORT/rollout-soak.log"; exit 1; }
+          cat "$REPORT/rollout-soak.log"
+          python - "$REPORT/rollout-soak.json" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          soak = r["soak"]
+          assert r["result"] == "PASS" and soak["failed"] == 0, soak
+          assert soak["succeeded"] > 100, soak
+          assert len(soak["distinct_pods"]) >= 3, soak["distinct_pods"]
+          print(f"PASS: {soak['succeeded']} requests, 0 failed, {len(soak['distinct_pods'])} pods across the rollout")
+          PY
+      - name: Wrong model pin must never become Ready (fail-closed)
+        run: |
+          set -o pipefail
+          BAD=$(echo "$MANIFEST_SHA256" | sed 's/^./0/'); [ "$BAD" != "$MANIFEST_SHA256" ] || BAD=$(echo "$MANIFEST_SHA256" | sed 's/^./1/')
+          if helm install badpin "$CHART" -n "$NS" --wait --timeout 75s \
+               --set image.repository=graphguard-scoring --set image.tag="ci-${GITHUB_SHA}" \
+               --set image.pullPolicy=Never --set model.manifestSha256="$BAD" \
+               --set auth.existingSecret=scoring-api-key --set replicaCount=1 > "$REPORT/badpin-install.log" 2>&1; then
+            echo "FAIL: release with a wrong manifest pin became Ready"; exit 1
+          fi
+          POD=$(kubectl -n "$NS" get pods -l app.kubernetes.io/instance=badpin -o jsonpath='{.items[0].metadata.name}')
+          { kubectl -n "$NS" logs "$POD" --previous --tail=40; kubectl -n "$NS" logs "$POD" --tail=40; } > "$REPORT/badpin-pod.log" 2>&1 || true
+          cat "$REPORT/badpin-pod.log"
+          grep -q "Untrusted manifest SHA-256" "$REPORT/badpin-pod.log"
+          READY=$(kubectl -n "$NS" get deploy badpin-graphguard-scoring -o jsonpath='{.status.readyReplicas}')
+          [ -z "$READY" ] || [ "$READY" = "0" ]
+          echo "PASS: wrong pin refused before serving (readyReplicas=${READY:-0})" | tee "$REPORT/badpin-result.txt"
+          helm uninstall badpin -n "$NS" --wait
+          kubectl -n "$NS" get deploy gg-graphguard-scoring -o jsonpath='{.status.readyReplicas}' | tee "$REPORT/good-release-ready.txt"
+      - name: Collect cluster diagnostics
+        if: always()
+        run: |
+          {
+            kubectl get nodes -o wide
+            kubectl -n "$NS" get all,pdb,secrets -o wide
+            kubectl -n "$NS" describe pods
+            kubectl -n "$NS" get events --sort-by=.lastTimestamp
+            for p in $(kubectl -n "$NS" get pods -o name); do echo "=== logs $p"; kubectl -n "$NS" logs "$p" --all-containers --tail=60; done
+          } > "$REPORT/cluster-diagnostics.log" 2>&1 || true
+          # Defence in depth: never upload anything containing the API key.
+          if [ -n "${GRAPHGUARD_API_KEY:-}" ]; then grep -rl -- "$GRAPHGUARD_API_KEY" "$REPORT" | xargs -r rm -f; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: k8s-kind-report
+          path: .local/k8s-report/
+          retention-days: 14
+
+  report:
+    name: Post Kubernetes results to the PR
+    needs: [unit-and-chart, kind-deploy]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: reports
+      - name: Compose comment
+        env:
+          UNIT_RESULT: ${{ needs.unit-and-chart.result }}
+          KIND_RESULT: ${{ needs.kind-deploy.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          unit = Path("reports/k8s-unit-report")
+          kind = Path("reports/k8s-kind-report")
+
+          def load(path):
+              try:
+                  return json.loads(path.read_text())
+              except Exception:
+                  return None
+
+          def text(path):
+              try:
+                  return path.read_text(errors="replace").strip()
+              except Exception:
+                  return None
+
+          def tail(path, n=80):
+              body = text(path)
+              if body is None:
+                  return None
+              return "\n".join(body.splitlines()[-n:])
+
+          ok = {"success": "✅", "failure": "❌", "cancelled": "⚪", "skipped": "⚪"}
+          ur, kr = os.environ["UNIT_RESULT"], os.environ["KIND_RESULT"]
+          lines = ["<!-- graphguard-k8s-kind -->", "## Scoring service on Kubernetes (kind)", "",
+                   f"Commit `{os.environ['HEAD_SHA'][:8]}` · [workflow run]({os.environ['RUN_URL']})", "",
+                   "| Job | Result |", "| --- | --- |",
+                   f"| Unit + Helm chart policy | {ok.get(ur, ur)} {ur} |",
+                   f"| Helm deploy to kind | {ok.get(kr, kr)} {kr} |", ""]
+          s = load(unit / "unit-summary.json") or {}
+          if "pytest" in s:
+              p = s["pytest"]
+              lines.append(f"**pytest:** {p['tests']} tests, {p['failures']} failures, {p['errors']} errors, "
+                           f"{p['skipped']} skipped ({p['seconds']:.1f}s)")
+          kc = text(unit / "kubeconform.log")
+          if kc:
+              lines.append(f"**kubeconform:** `{kc.splitlines()[-1]}`")
+          smoke = load(kind / "nodeport-smoke.json")
+          if smoke:
+              f = smoke.get("functional", {})
+              lines.append(f"**Functional checks via NodePort:** {len(f.get('checks_passed', []))} passed "
+                           f"(model `{f.get('model_name')}`, manifest `{str(f.get('manifest_sha256'))[:12]}…`)")
+              lat = smoke.get("latency")
+              if lat and "p50_ms" in lat:
+                  lines += ["", "**Synthetic latency** (POST /v1/score, kind on a shared GitHub runner, "
+                            "via NodePort/kube-proxy, 2 replicas; not a production capacity claim):", "",
+                            "| requests | concurrency | failed | p50 ms | p95 ms | p99 ms | max ms | req/s |",
+                            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+                            f"| {lat['succeeded']}/{lat['planned']} | {lat['concurrency']} | {lat['failed']} | "
+                            f"{lat['p50_ms']} | {lat['p95_ms']} | {lat['p99_ms']} | {lat['max_ms']} | {lat['throughput_rps']} |",
+                            "", f"Requests per pod: `{json.dumps(lat.get('served_by_pod_counts'))}`"]
+          soak = load(kind / "rollout-soak.json")
+          if soak and "soak" in soak:
+              so = soak["soak"]
+              lines.append(f"**Rolling restart under traffic:** {so['succeeded']} succeeded, {so['failed']} failed, "
+                           f"{len(so['distinct_pods'])} distinct pods served traffic")
+          badpin = text(kind / "badpin-result.txt")
+          if badpin:
+              lines.append(f"**Fail-closed pin:** {badpin}")
+          inst = text(kind / "install-seconds.txt")
+          size = text(kind / "image-size-bytes.txt")
+          if inst or size:
+              mb = f"{int(size) / 1e6:.0f} MB" if size and size.isdigit() else "n/a"
+              lines.append(f"**helm install --wait:** {inst or 'n/a'}s · **image size:** {mb}")
+          if "failure" in (ur, kr):
+              lines += ["", "### Failure log tails"]
+              for path in [unit / "pytest.log", unit / "helm-lint.log", unit / "kubeconform.log",
+                           kind / "docker-build.log", kind / "helm-install.log", kind / "helm-test.log",
+                           kind / "nodeport-smoke.log", kind / "rollout-soak.log", kind / "rollout-status.log",
+                           kind / "badpin-install.log", kind / "badpin-pod.log", kind / "cluster-diagnostics.log"]:
+                  t = tail(path, 120 if path.name == "cluster-diagnostics.log" else 60)
+                  if t:
+                      lines += ["", f"<details><summary><code>{path.parent.name}/{path.name}</code></summary>", "",
+                                "```text", t.replace("```", "'''"), "```", "", "</details>"]
+          body = "\n".join(lines)
+          Path("comment.md").write_text(body[:64000])
+          print(body)
+          PY
+      - name: Create or update the PR comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          ID=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" \
+                 --jq '[.[] | select(.body | startswith("<!-- graphguard-k8s-kind -->"))][0].id // empty')
+          if [ -n "$ID" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$ID" -F body=@comment.md >/dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@comment.md >/dev/null
+          fi
+          echo "Posted results to PR #$PR"

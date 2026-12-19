@@ -1,0 +1,88 @@
+# Default values for graphguard-scoring.
+# model.manifestSha256 has no default on purpose: the deployer must pin the
+# SHA-256 of the model manifest baked into the image (see README.md). A wrong
+# pin makes the container exit before it listens, so the rollout never goes Ready.
+
+replicaCount: 2
+
+image:
+  repository: graphguard-scoring
+  tag: ""            # defaults to .Chart.AppVersion
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+model:
+  manifestSha256: ""
+
+auth:
+  # Name of an existing Secret that holds the API key. Recommended.
+  existingSecret: ""
+  secretKey: api-key
+  # Only used when existingSecret is empty. Leave blank to have the chart
+  # generate a random 40-character key once and keep it across upgrades.
+  apiKey: ""
+
+service:
+  type: ClusterIP
+  port: 80
+  # Only used when type is NodePort (the kind CI cluster uses 30080).
+  nodePort: null
+
+# Adds an X-Served-By response header with the pod name. Off by default;
+# the kind CI smoke test turns it on to prove requests are load balanced.
+exposePodName: false
+
+logLevel: info
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 192Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities:
+    drop: ["ALL"]
+
+# Seconds the old pod keeps serving after it is removed from Service endpoints.
+preStopSleepSeconds: 10
+terminationGracePeriodSeconds: 30
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+autoscaling:
+  # Requires metrics-server in the cluster (not installed in the kind CI cluster).
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+networkPolicy:
+  # Requires a CNI that enforces NetworkPolicy.
+  enabled: false
+  # Extra ingress peers allowed to reach the service port (podSelector/namespaceSelector blocks).
+  allowedFrom: []
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
