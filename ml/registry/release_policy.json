@@ -3,7 +3,7 @@
   "model": "xgboost",
   "split": "test",
   "scope": "SYNTHETIC ONLY: a regression gate for this repo's seeded generator, not a claim about real fraud performance.",
-  "baseline_source": "CI run 45093948824 on main (commit 3f14900): xgboost test PR-AUC 0.765, ROC-AUC 0.941, recall at validation-FPR threshold 0.8125, ECE 0.063, realised FPR 0.094 on 144 rows with 16 positives.",
+  "baseline_source": "CI run 45093948824 on main (commit d4dce44): xgboost test PR-AUC 0.765, ROC-AUC 0.941, recall at validation-FPR threshold 0.8125, ECE 0.063, realised FPR 0.094 on 144 rows with 16 positives.",
   "minimums": {
     "average_precision_pr_auc": 0.70,
     "roc_auc": 0.90,
