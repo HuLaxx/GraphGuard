@@ -1,0 +1,219 @@
+name: Champion model serving
+
+# Release gate -> MLflow registry -> FastAPI service that loads
+# models:/graphguard-fraud-xgboost-synthetic@champion, verified over real HTTP:
+# unit/integration tests with coverage, parity with the registry model,
+# p50/p95/p99 latency, hot reload under live traffic, and refusal to start on a
+# tampered artifact. Results are posted to the PR (log tails on failure).
+# SYNTHETIC ONLY; latency is from a shared GitHub runner, not an SLA.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ml/registry/**'
+      - 'ml/serving/champion_service.py'
+      - 'ml/serving/champion_e2e.py'
+      - 'ml/training/pit_baselines.py'
+      - 'tests/unit/test_champion_serving.py'
+      - 'tests/unit/test_release_gate.py'
+      - 'requirements-champion-ci.txt'
+      - 'requirements-registry-ci.txt'
+      - 'requirements-ml-ci.txt'
+      - '.github/workflows/champion-serving.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ml/registry/**'
+      - 'ml/serving/champion_service.py'
+      - 'ml/serving/champion_e2e.py'
+      - '.github/workflows/champion-serving.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: champion-serving-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WORKSPACE: .local/registry
+  LOGS: .local/logs
+  PORT: '8090'
+  # Throwaway CI-only keys for a loopback server; not secrets.
+  GRAPHGUARD_API_KEY: ci-scoring-key-${{ github.run_id }}-${{ github.run_attempt }}
+  GRAPHGUARD_ADMIN_API_KEY: ci-admin-key-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  champion-serving:
+    name: Serve the registry champion (tests, parity, latency, hot reload, tamper)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-champion-ci.txt
+
+      - name: Install CPU-only registry and serving dependencies
+        run: |
+          python -m pip install -r requirements-champion-ci.txt
+          mkdir -p "$LOGS"
+
+      - name: Tests (registry contract, service, lifecycle) with coverage
+        id: pytest
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m pytest tests/unit/test_champion_serving.py tests/unit/test_release_gate.py -v \
+            -W ignore::UserWarning \
+            --cov=ml.registry --cov=ml.serving.champion_service \
+            --cov-report=term --cov-report=json:.local/coverage.json 2>&1 | tee "$LOGS/pytest.log"
+
+      - name: Release gate registers champion v1
+        id: gate
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m ml.registry.release_gate --workspace "$WORKSPACE" --count 720 --seed 42 2>&1 | tee "$LOGS/gate.log"
+
+      - name: Start the champion service (real uvicorn)
+        id: serve
+        continue-on-error: true
+        run: |
+          export MLFLOW_TRACKING_URI="sqlite:///$PWD/$WORKSPACE/mlflow.db"
+          nohup python -m uvicorn ml.serving.champion_service:create_app --factory \
+            --host 127.0.0.1 --port "$PORT" --log-level warning > "$LOGS/server.log" 2>&1 &
+          echo $! > .local/server.pid
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:$PORT/ready" > "$LOGS/ready.json"; then
+              cat "$LOGS/ready.json"; exit 0
+            fi
+            sleep 1
+          done
+          echo "service did not become ready"; exit 1
+
+      - name: Parity, latency and registry lifecycle under live traffic
+        id: e2e
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -W ignore -m ml.serving.champion_e2e --workspace "$WORKSPACE" \
+            --base-url "http://127.0.0.1:$PORT" --report .local/champion-e2e.json 2>&1 | tee "$LOGS/e2e.log"
+
+      - name: A tampered champion artifact must refuse to start
+        id: tamper
+        continue-on-error: true
+        run: |
+          export MLFLOW_TRACKING_URI="sqlite:///$PWD/$WORKSPACE/mlflow.db"
+          dir=$(python -c "import os; from mlflow.tracking import MlflowClient as C; u=os.environ['MLFLOW_TRACKING_URI']; c=C(u,u); n='graphguard-fraud-xgboost-synthetic'; v=c.get_model_version_by_alias(n,'champion').version; print(c.get_model_version_download_uri(n,v).removeprefix('file://'))")
+          echo "champion artifact at $dir"
+          printf ' ' >> "$dir/model.xgb"
+          set +e
+          timeout 90 python -m uvicorn ml.serving.champion_service:create_app --factory \
+            --host 127.0.0.1 --port 8091 > "$LOGS/tamper.log" 2>&1
+          code=$?
+          set -e
+          echo "exit code $code"
+          grep -o "ChampionLoadError: .*" "$LOGS/tamper.log" | tail -1 | tee .local/tamper-reason.txt
+          test "$code" -ne 0 && test "$code" -ne 124 && grep -q "SHA-256 mismatch" "$LOGS/tamper.log"
+
+      - name: Stop the service
+        if: always()
+        run: |
+          if [ -f .local/server.pid ]; then kill "$(cat .local/server.pid)" 2>/dev/null || true; fi
+
+      - name: Build the results comment
+        if: always()
+        env:
+          PYTEST: ${{ steps.pytest.outcome }}
+          GATE: ${{ steps.gate.outcome }}
+          SERVE: ${{ steps.serve.outcome }}
+          E2E: ${{ steps.e2e.outcome }}
+          TAMPER: ${{ steps.tamper.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          logs = Path(os.environ["LOGS"])
+          steps = [("Tests + coverage", "PYTEST", "pytest.log"), ("Release gate v1", "GATE", "gate.log"),
+                   ("Service start", "SERVE", "server.log"), ("Parity / latency / lifecycle", "E2E", "e2e.log"),
+                   ("Tampered artifact refused", "TAMPER", "tamper.log")]
+          ok = all(os.environ[k] == "success" for _, k, _ in steps)
+          out = ["<!-- graphguard-champion-serving -->",
+                 f"## Champion model serving: {'PASSED' if ok else 'FAILED'}",
+                 f"Commit `{os.environ['SHA'][:7]}` · [run]({os.environ['RUN_URL']}) · synthetic data, shared GitHub runner, not an SLA.", "",
+                 "| Step | Result |", "| --- | --- |"]
+          out += [f"| {name} | {'pass' if os.environ[k] == 'success' else os.environ[k].upper()} |" for name, k, _ in steps]
+          pytest_log = logs / "pytest.log"
+          if pytest_log.exists():
+              text = pytest_log.read_text(errors="replace").splitlines()
+              summary = [l for l in text if (" passed" in l or " failed" in l) and "==" in l]
+              total = [l for l in text if l.startswith("TOTAL")]
+              out += ["", f"**pytest:** `{summary[-1].strip('= ') if summary else 'no summary'}`"]
+              if total:
+                  out.append(f"**coverage (ml.registry + champion_service):** `{total[-1].split()[-1]}`")
+          report_md = Path(".local/champion-e2e.md")
+          if report_md.exists():
+              out += ["", "### Over real HTTP (uvicorn, 1 worker)", "", report_md.read_text()]
+          reason = Path(".local/tamper-reason.txt")
+          if reason.exists() and reason.read_text().strip():
+              out += [f"- Tampered artifact: refused to start with `{reason.read_text().strip()[:200]}`"]
+          if not ok:
+              out += ["", "### Log tails"]
+              for name, k, file in steps:
+                  path = logs / file
+                  if os.environ[k] != "success" and path.exists():
+                      tail = path.read_text(errors="replace").splitlines()[-60:]
+                      out += [f"<details open><summary>{name}: {file} (last 60 lines)</summary>", "", "```",
+                              *tail, "```", "</details>"]
+              server = logs / "server.log"
+              if server.exists() and os.environ["SERVE"] == "success" and os.environ["E2E"] != "success":
+                  out += ["<details><summary>server.log (last 40 lines)</summary>", "", "```",
+                          *server.read_text(errors="replace").splitlines()[-40:], "```", "</details>"]
+          Path(".local/comment.md").write_text("\n".join(out) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:
+              handle.write("\n".join(out) + "\n")
+          PY
+
+      - name: Post the results to the PR
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+            -F body=@.local/comment.md > /dev/null
+
+      - name: Upload reports and the MLflow store
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphguard-champion-serving
+          path: |
+            .local/champion-e2e.json
+            .local/champion-e2e.md
+            .local/coverage.json
+            .local/comment.md
+            .local/logs/
+            .local/registry/mlflow.db
+            .local/registry/gate_report_*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail if any step failed
+        if: always()
+        run: |
+          for s in "${{ steps.pytest.outcome }}" "${{ steps.gate.outcome }}" "${{ steps.serve.outcome }}" \
+                   "${{ steps.e2e.outcome }}" "${{ steps.tamper.outcome }}"; do
+            [ "$s" = "success" ] || { echo "a verification step did not succeed: $s"; exit 1; }
+          done

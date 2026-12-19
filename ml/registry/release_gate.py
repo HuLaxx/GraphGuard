@@ -50,6 +50,28 @@ def shuffle_train_labels(splits: dict, seed: int) -> dict:
     return {**splits, "train": train}
 
 
+def model_signature(model, train_rows: list[dict]):
+    """Named-column MLflow signature, so serving can verify the feature contract."""
+    import pandas as pd
+    from mlflow.models import infer_signature
+
+    from ml.training.pit_baselines import FEATURE_COLUMNS, to_xy
+
+    x_train, _ = to_xy(train_rows[:32])
+    frame = pd.DataFrame(x_train, columns=list(FEATURE_COLUMNS))
+    return infer_signature(frame, model.predict_proba(x_train)[:, 1])
+
+
+def registered_artifact_sha256(client, name: str, version) -> str:
+    """Hash the registered artifact tree exactly as a serving process will download it."""
+    import tempfile
+
+    from ml.registry.champion import artifact_tree_sha256, download_version
+
+    with tempfile.TemporaryDirectory(prefix="graphguard-register-") as tmp:
+        return artifact_tree_sha256(download_version(client, name, version, Path(tmp)))
+
+
 def markdown(report: dict) -> str:
     verdict = "PROMOTED to champion" if report["gate"]["passed"] else "REJECTED (champion unchanged)"
     lines = [
@@ -129,11 +151,16 @@ def run(workspace: Path, *, count: int, seed: int, sabotage: str | None) -> dict
                     for k, v in values.items() if isinstance(v, (int, float))
                 })
         mlflow.log_artifact(str(artifacts_dir / "manifest.json"))
-        mlflow.xgboost.log_model(trained["models"]["xgboost"], artifact_path="model")
+        mlflow.xgboost.log_model(
+            trained["models"]["xgboost"], artifact_path="model",
+            signature=model_signature(trained["models"]["xgboost"], splits["train"]),
+        )
         run_id = active.info.run_id
 
     version = mlflow.register_model(f"runs:/{run_id}/model", name).version
     client.set_model_version_tag(name, version, "gate", "passed" if gate["passed"] else "rejected")
+    # Tamper evidence for serving: ml.registry.champion re-hashes what it downloads.
+    client.set_model_version_tag(name, version, "artifact_sha256", registered_artifact_sha256(client, name, version))
     client.set_registered_model_alias(name, "candidate", version)
     aliases = ["candidate"]
     if gate["passed"]:
