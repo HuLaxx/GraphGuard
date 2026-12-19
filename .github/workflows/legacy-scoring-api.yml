@@ -1,0 +1,328 @@
+name: Legacy scoring API (tests, fail-closed start, load test)
+
+# Verifies ml/serving/api.py end to end on the GitHub runner, with no external services:
+#   * pytest with coverage: auth, validation, 503-not-a-fake-score, SHA-256 model pin,
+#     GAT feature flag, model-scoped cache keys, Prometheus series, rate limiter, load harness;
+#   * a real uvicorn server with a SYNTHETIC XGBoost artifact: HTTP functional checks and a
+#     rising-concurrency load test (p50/p95/p99, error rate) with a p95 gate;
+#   * the server refuses to start with GRAPHGUARD_ENABLE_GAT=true or a wrong model pin;
+#   * with rate limiting on, a burst gets 429s (never 5xx) and the 2xx count matches the bucket.
+# Results are posted as one PR comment (updated in place), with log tails on failure.
+
+on:
+  pull_request:
+    paths:
+      - "ml/serving/**"
+      - "ml/monitoring/performance_monitoring.py"
+      - "ml/training/legacy_api_synthetic_model.py"
+      - "tests/unit/test_legacy_scoring_api.py"
+      - "tests/unit/test_rate_limiter.py"
+      - "tests/unit/test_http_load_test.py"
+      - "tests/integration/test_api.py"
+      - "requirements-legacy-api-ci.txt"
+      - ".github/workflows/legacy-scoring-api.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: legacy-scoring-api-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  legacy-api:
+    name: Legacy API tests, fail-closed start and load test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      REPORTS: reports/legacy-api
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: "1"
+      FEAST_REPO_PATH: /nonexistent-feast-repo
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-legacy-api-ci.txt
+
+      - name: Install dependencies
+        id: install
+        run: |
+          set -o pipefail
+          mkdir -p "$REPORTS"
+          python -m pip install -r requirements-legacy-api-ci.txt 2>&1 | tail -n 40 | tee "$REPORTS/install.log"
+          python -m pip freeze | grep -i -E "^(fastapi|starlette|uvicorn|xgboost|httpx|pydantic|redis|structlog|prometheus)" | tee "$REPORTS/versions.txt"
+
+      - name: Unit and API tests with coverage
+        id: pytest
+        run: |
+          set -o pipefail
+          python -m pytest -v \
+            tests/unit/test_legacy_scoring_api.py tests/unit/test_rate_limiter.py tests/unit/test_http_load_test.py \
+            tests/integration/test_api.py -k "not TestGraphQL" \
+            --cov=ml.serving.api --cov=ml.serving.rate_limiter --cov=ml.serving.http_load_test \
+            --cov=ml.serving.legacy_features --cov=ml.training.legacy_api_synthetic_model \
+            --cov-report=term-missing --cov-report=json:"$REPORTS/coverage.json" \
+            --junitxml="$REPORTS/junit.xml" 2>&1 | tee "$REPORTS/pytest.log"
+
+      - name: Train the synthetic serving artifact
+        id: train
+        run: |
+          set -o pipefail
+          python -m ml.training.legacy_api_synthetic_model --out .local/legacy-api/model.json 2>&1 | tee "$REPORTS/train.log"
+          cp .local/legacy-api/model.report.json "$REPORTS/model-report.json"
+          echo "MODEL_SHA=$(python -c "import json;print(json.load(open('.local/legacy-api/model.report.json'))['sha256'])")" >> "$GITHUB_ENV"
+          KEY=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
+          echo "::add-mask::$KEY"
+          echo "API_KEY=$KEY" >> "$GITHUB_ENV"
+
+      - name: Start the pinned server and run HTTP functional checks
+        id: functional
+        env:
+          XGB_MODEL_PATH: .local/legacy-api/model.json
+        run: |
+          set -u -o pipefail
+          XGB_MODEL_SHA256="$MODEL_SHA" python -m uvicorn ml.serving.api:app --host 127.0.0.1 --port 8000 \
+            --workers 1 --log-level warning > "$REPORTS/server.log" 2>&1 &
+          echo $! > server.pid
+          for i in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:8000/health > "$REPORTS/health.json" 2>/dev/null && break
+            sleep 1
+          done
+          cat "$REPORTS/health.json"; echo
+          python - <<'PY' 2>&1 | tee "$REPORTS/functional.log"
+          import json, os, sys, urllib.request, urllib.error
+
+          BASE = "http://127.0.0.1:8000"
+          KEY = os.environ["API_KEY"]
+          TXN = {"transaction_id": "synthetic-functional-1", "user_id": "u1", "merchant_id": "m1",
+                 "amount": 250.0, "currency": "GBP", "device_id": "d1", "ip_address": "10.0.0.1",
+                 "timestamp": "2026-01-01T02:00:00+00:00"}
+
+          def call(path, body=None, key=KEY):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(BASE + path, data=data, method="GET" if body is None else "POST",
+                                           headers={"Content-Type": "application/json", **({"X-API-Key": key} if key else {})})
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      return r.status, r.read().decode()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode()
+
+          checks, failed = [], []
+          def check(name, ok):
+              (checks if ok else failed).append(name)
+              print(("PASS " if ok else "FAIL ") + name)
+
+          s, body = call("/health")
+          health = json.loads(body) if s == 200 else {}
+          check("health 200 and model_loaded", s == 200 and health.get("model_loaded") is True and health.get("status") == "healthy")
+          s, body = call("/score", TXN)
+          scored = json.loads(body) if s == 200 else {}
+          check("score 200 with key", s == 200)
+          check("model_version is the pinned artifact", scored.get("model_version") == "xgboost-" + os.environ["MODEL_SHA"][:12])
+          check("score in [0,1]", 0.0 <= scored.get("fraud_score", -1) <= 1.0)
+          check("explanation labelled heuristic-rules", scored.get("explanation", {}).get("method") == "heuristic-rules")
+          check("401 without key", call("/score", TXN, key=None)[0] == 401)
+          check("401 with wrong key", call("/score", TXN, key=KEY + "x")[0] == 401)
+          check("422 on amount <= 0", call("/score", {**TXN, "amount": 0})[0] == 422)
+          check("422 on missing field", call("/score", {k: v for k, v in TXN.items() if k != "user_id"})[0] == 422)
+          s2, body2 = call("/score", TXN)
+          check("deterministic score", s2 == 200 and json.loads(body2)["fraud_score"] == scored.get("fraud_score"))
+          s, metrics = call("/metrics")
+          check("prometheus metrics exposed", s == 200 and "fraud_prediction_latency_seconds_bucket" in metrics)
+          json.dump({"passed": checks, "failed": failed, "sample": scored}, open(os.environ["REPORTS"] + "/functional.json", "w"), indent=2)
+          sys.exit(1 if failed else 0)
+          PY
+
+      - name: Rising-concurrency load test (synthetic payloads)
+        id: load
+        run: |
+          set -o pipefail
+          python -m ml.serving.http_load_test --base-url http://127.0.0.1:8000 --path /score \
+            --stages 1:300,4:600,16:1200,32:1200 --max-error-rate 0 \
+            --max-p95-ms 50 --p95-gate-max-concurrency 4 \
+            --label "legacy POST /score, 1 uvicorn worker, GitHub-hosted runner" \
+            --json-out "$REPORTS/load.json" --md-out "$REPORTS/load.md" 2>&1 | tee "$REPORTS/load.log"
+          kill "$(cat server.pid)" || true
+
+      - name: Server refuses to start with the GAT flag or a wrong model pin
+        id: failclosed
+        env:
+          XGB_MODEL_PATH: .local/legacy-api/model.json
+        run: |
+          set +e -u  # the servers below are expected to exit non-zero
+          result=0
+          GRAPHGUARD_ENABLE_GAT=true timeout 60 python -m uvicorn ml.serving.api:app --host 127.0.0.1 --port 8002 \
+            --log-level info > "$REPORTS/gat-flag.log" 2>&1
+          code=$?
+          if [ "$code" -ne 0 ] && [ "$code" -ne 124 ] && grep -q "GAT scoring is not supported" "$REPORTS/gat-flag.log"; then
+            echo "PASS GAT flag: exit $code before serving" | tee -a "$REPORTS/failclosed.txt"
+          else
+            echo "FAIL GAT flag: exit $code" | tee -a "$REPORTS/failclosed.txt"; result=1
+          fi
+          XGB_MODEL_SHA256=$(printf '0%.0s' $(seq 1 64)) timeout 60 python -m uvicorn ml.serving.api:app --host 127.0.0.1 \
+            --port 8003 --log-level info > "$REPORTS/bad-pin.log" 2>&1
+          code=$?
+          if [ "$code" -ne 0 ] && [ "$code" -ne 124 ] && grep -q "SHA-256 mismatch" "$REPORTS/bad-pin.log"; then
+            echo "PASS wrong pin: exit $code before serving" | tee -a "$REPORTS/failclosed.txt"
+          else
+            echo "FAIL wrong pin: exit $code" | tee -a "$REPORTS/failclosed.txt"; result=1
+          fi
+          exit $result
+
+      - name: Rate limiting under a burst (429, never 5xx)
+        id: ratelimit
+        env:
+          XGB_MODEL_PATH: .local/legacy-api/model.json
+          ENABLE_RATE_LIMITING: "true"
+          RATE_LIMIT_REQUESTS_PER_MINUTE: "600"
+          RATE_LIMIT_BURST: "50"
+        run: |
+          set -o pipefail
+          XGB_MODEL_SHA256="$MODEL_SHA" python -m uvicorn ml.serving.api:app --host 127.0.0.1 --port 8001 \
+            --workers 1 --log-level warning > "$REPORTS/server-ratelimit.log" 2>&1 &
+          PID=$!
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8001/health >/dev/null 2>&1 && break; sleep 1; done
+          python -m ml.serving.http_load_test --base-url http://127.0.0.1:8001 --path /score \
+            --stages 8:400 --warmup 0 --allowed-status 429 --max-error-rate 0 \
+            --label "rate limited: 600/min, burst 50, one API key" \
+            --json-out "$REPORTS/ratelimit.json" 2>&1 | tee "$REPORTS/ratelimit.log"
+          kill "$PID" || true
+          python - <<'PY' 2>&1 | tee -a "$REPORTS/ratelimit.log"
+          import json, os, sys
+          s = json.load(open(os.environ["REPORTS"] + "/ratelimit.json"))["stages"][0]
+          ok, limited = s["statuses"].get("200", 0), s["statuses"].get("429", 0)
+          ceiling = 50 + 10 * s["duration_s"] + 2  # burst + refill (10 tokens/s) during the run
+          verdict = {"ok_200": ok, "limited_429": limited, "server_errors": s["server_or_transport_errors"],
+                     "allowed_ceiling": round(ceiling, 1), "duration_s": s["duration_s"]}
+          verdict["passed"] = limited > 0 and s["server_or_transport_errors"] == 0 and 50 <= ok <= ceiling
+          print(json.dumps(verdict))
+          json.dump(verdict, open(os.environ["REPORTS"] + "/ratelimit-verdict.json", "w"))
+          sys.exit(0 if verdict["passed"] else 1)
+          PY
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: legacy-api-report
+          path: reports/legacy-api
+          if-no-files-found: warn
+
+      - name: Compose comment
+        if: always()
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OUTCOMES: >-
+            {"install": "${{ steps.install.outcome }}", "pytest": "${{ steps.pytest.outcome }}",
+             "train": "${{ steps.train.outcome }}", "functional": "${{ steps.functional.outcome }}",
+             "load": "${{ steps.load.outcome }}", "failclosed": "${{ steps.failclosed.outcome }}",
+             "ratelimit": "${{ steps.ratelimit.outcome }}"}
+        run: |
+          python - <<'PY'
+          import json, os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          R = Path(os.environ["REPORTS"])
+          outcomes = json.loads(os.environ["OUTCOMES"])
+          icon = {"success": "✅", "failure": "❌", "cancelled": "⚪", "skipped": "⚪", "": "⚪"}
+
+          def load(name):
+              try:
+                  return json.loads((R / name).read_text())
+              except Exception:
+                  return None
+
+          def tail(name, n=60):
+              try:
+                  return "\n".join((R / name).read_text(errors="replace").splitlines()[-n:])
+              except Exception:
+                  return None
+
+          names = {"install": "Install", "pytest": "pytest + coverage", "train": "Train synthetic artifact",
+                   "functional": "HTTP functional checks", "load": "Load test (0 errors at all stages; p95 ≤ 50 ms up to concurrency 4)",
+                   "failclosed": "Fail-closed start (GAT flag, wrong pin)", "ratelimit": "Rate limit burst"}
+          lines = ["<!-- graphguard-legacy-api -->", "## Legacy scoring API: tests, fail-closed start and load test", "",
+                   f"Commit `{os.environ['HEAD_SHA'][:8]}` · [workflow run]({os.environ['RUN_URL']})", "",
+                   "| Step | Result |", "| --- | --- |"]
+          lines += [f"| {names[k]} | {icon.get(v, v)} {v or 'not run'} |" for k, v in outcomes.items()]
+          lines.append("")
+          try:
+              suite = ET.parse(R / "junit.xml").getroot()
+              suite = suite if suite.tag == "testsuite" else suite.find("testsuite")
+              t, f, e, s = (int(suite.get(k, 0)) for k in ("tests", "failures", "errors", "skipped"))
+              lines.append(f"**pytest:** {t} tests, {t - f - e - s} passed, {f} failed, {e} errors, {s} skipped "
+                           f"({float(suite.get('time', 0)):.1f}s)")
+          except Exception:
+              pass
+          cov = load("coverage.json")
+          if cov:
+              per = {Path(k).as_posix(): v["summary"]["percent_covered"] for k, v in cov["files"].items()}
+              total = cov["totals"]["percent_covered"]
+              lines.append(f"**Line coverage:** {total:.1f}% overall · " +
+                           " · ".join(f"`{k.split('/')[-1]}` {v:.0f}%" for k, v in sorted(per.items())))
+          versions = tail("versions.txt", 20)
+          if versions:
+              lines.append("**Versions:** " + ", ".join(f"`{v}`" for v in versions.splitlines()))
+          model = load("model-report.json")
+          if model:
+              lines.append(f"**Synthetic serving artifact:** sha256 `{model['sha256'][:12]}…`, {model['rows']} rows, "
+                           f"holdout PR-AUC {model['holdout_pr_auc_synthetic']} (synthetic rule + noise: wiring check, not model quality)")
+          func = load("functional.json")
+          if func:
+              lines.append(f"**HTTP functional checks:** {len(func['passed'])} passed, {len(func['failed'])} failed"
+                           + (f" ({', '.join(func['failed'])})" if func["failed"] else ""))
+          fc = tail("failclosed.txt", 5)
+          if fc:
+              lines.append("**Fail-closed start:** " + "; ".join(fc.splitlines()))
+          load_report = load("load.json")
+          if load_report:
+              lines += ["", f"**Load test** — {load_report['label']}; closed loop, synthetic payloads, "
+                        "Redis/Feast absent; not a production SLA:", "",
+                        (R / "load.md").read_text().strip() if (R / "load.md").exists() else ""]
+          rl = load("ratelimit-verdict.json")
+          if rl:
+              lines += ["", f"**Rate limit burst** (600/min, burst 50, concurrency 8, 400 requests): "
+                        f"{rl['ok_200']}× 200, {rl['limited_429']}× 429, {rl['server_errors']} server errors "
+                        f"in {rl['duration_s']} s (allowed 2xx ceiling {rl['allowed_ceiling']}) → "
+                        f"{'pass' if rl['passed'] else 'FAIL'}"]
+          if any(v == "failure" for v in outcomes.values()):
+              lines += ["", "### Failure log tails"]
+              for name in ["install.log", "pytest.log", "train.log", "server.log", "functional.log", "load.log",
+                           "gat-flag.log", "bad-pin.log", "failclosed.txt", "server-ratelimit.log", "ratelimit.log"]:
+                  t = tail(name, 80 if name == "pytest.log" else 40)
+                  if t:
+                      lines += ["", f"<details><summary><code>{name}</code></summary>", "", "```text",
+                                t.replace("```", "'''"), "```", "", "</details>"]
+          body = "\n".join(lines)
+          Path("comment.md").write_text(body[:64000])
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(body[:64000])
+          print(body)
+          PY
+
+      - name: Create or update the PR comment
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          ID=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" \
+                 --jq '[.[] | select(.body | startswith("<!-- graphguard-legacy-api -->"))][0].id // empty')
+          if [ -n "$ID" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$ID" -F body=@comment.md >/dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@comment.md >/dev/null
+          fi
+          echo "Posted results to PR #$PR"

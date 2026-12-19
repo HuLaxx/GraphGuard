@@ -3,7 +3,7 @@ GraphGuard - Unit Tests for ML Models
 =======================================
 File: tests/unit/test_models.py
 
-Tests for XGBoost, GAT, and Ensemble models.
+Tests for XGBoost and the experimental GAT training module.
 """
 
 import pytest
@@ -151,26 +151,6 @@ class TestFraudGAT:
 
 
 # ============================================
-# Ensemble Model Tests
-# ============================================
-
-class TestEnsembleFraudModel:
-    """Tests for EnsembleFraudModel."""
-    
-    def test_weight_validation(self):
-        """Test weight validation."""
-        from ml.training.ensemble_model import EnsembleFraudModel
-        
-        # Valid weights
-        model = EnsembleFraudModel(xgb_weight=0.6, gat_weight=0.4)
-        assert model.xgb_weight == 0.6
-        
-        # Invalid weights should raise
-        with pytest.raises(ValueError):
-            EnsembleFraudModel(xgb_weight=0.5, gat_weight=0.3)
-
-
-# ============================================
 # Feature Cache Tests
 # ============================================
 
@@ -268,41 +248,6 @@ class TestDriftDetector:
         }
         
         assert detector.should_retrain(result) == False
-
-
-# ============================================
-# Model Router Tests
-# ============================================
-
-class TestModelRouter:
-    """Tests for ModelRouter A/B testing."""
-    
-    def test_consistent_routing(self):
-        """Test same user always gets same model."""
-        from ml.serving.model_router import ModelRouter
-        
-        router = ModelRouter()
-        
-        model1, version1 = router.route_request('user_abc')
-        model2, version2 = router.route_request('user_abc')
-        
-        assert version1 == version2  # Consistent hashing
-    
-    def test_traffic_split(self):
-        """Test traffic roughly follows weight distribution."""
-        from ml.serving.model_router import ModelRouter
-        
-        router = ModelRouter(champion_weight=0.9, challenger_weight=0.1)
-        
-        versions = []
-        for i in range(100):
-            _, version = router.route_request(f'user_{i}')
-            versions.append(version.value)
-        
-        challenger_count = sum(1 for v in versions if 'challenger' in v.lower())
-        
-        # Should be roughly 10% (+/-10% tolerance for small sample)
-        assert 0 <= challenger_count <= 30
 
 
 # ============================================

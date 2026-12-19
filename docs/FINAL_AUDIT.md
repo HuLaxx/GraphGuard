@@ -15,8 +15,7 @@ This document is an evidence-first inventory of what exists in the repo. It does
 
 ### ML training and explainability
 - XGBoost baseline: `ml/training/baseline_xgboost.py`
-- GAT model: `ml/training/gat_model.py`
-- Ensemble: `ml/training/ensemble_model.py`
+- GAT model (experimental, not served): `ml/training/gat_model.py`
 - SHAP analysis: `ml/explainability/shap_analysis.py`
 
 ### Serving and API
@@ -46,7 +45,7 @@ This document is an evidence-first inventory of what exists in the repo. It does
 - API smoke run: `docs/evidence/api-health-*.txt`, `docs/evidence/api-score-*.txt`, `docs/evidence/api-metrics-*.txt`
 
 ## Known placeholders / partials
-- GAT scoring in the API is stubbed (currently `gat_score = None`).
+- GAT scoring is not served. The old `gat_score = None` placeholder was removed on 2026-12-10; `GRAPHGUARD_ENABLE_GAT=true` now makes `ml/serving/api.py` refuse to start (tested in `.github/workflows/legacy-scoring-api.yml`).
 - Terraform is a template and has not been applied in this repo.
 
 If you add verified outputs (benchmarks, load tests, screenshots), place them under `docs/evidence/` and link them here.

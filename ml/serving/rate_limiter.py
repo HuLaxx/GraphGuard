@@ -7,10 +7,11 @@ Production-grade rate limiting using Redis for distributed limiting.
 Falls back to in-memory limiting if Redis unavailable.
 """
 
+import hashlib
+import math
 import os
 import time
 from typing import Optional, Dict, Tuple
-from collections import defaultdict
 import asyncio
 
 import structlog
@@ -46,10 +47,10 @@ class InMemoryRateLimiter:
         self.burst_size = burst_size
         self.tokens_per_second = requests_per_minute / 60.0
         
-        # {client_key: (tokens, last_update_time)}
-        self._buckets: Dict[str, Tuple[float, float]] = defaultdict(
-            lambda: (float(burst_size), time.time())
-        )
+        # {client_key: (tokens, last_update_time)}. A plain dict: a defaultdict
+        # factory would stamp a new bucket *after* `now` was read, giving a negative
+        # elapsed time and denying a new client's first request when burst_size=1.
+        self._buckets: Dict[str, Tuple[float, float]] = {}
         self._lock = asyncio.Lock()
     
     async def is_allowed(self, client_key: str) -> Tuple[bool, Dict[str, any]]:
@@ -61,10 +62,10 @@ class InMemoryRateLimiter:
         """
         async with self._lock:
             now = time.time()
-            tokens, last_update = self._buckets[client_key]
-            
-            # Refill tokens based on time elapsed
-            elapsed = now - last_update
+            tokens, last_update = self._buckets.get(client_key, (float(self.burst_size), now))
+
+            # Refill tokens based on time elapsed (never negative, e.g. on clock steps)
+            elapsed = max(0.0, now - last_update)
             tokens = min(
                 self.burst_size,
                 tokens + elapsed * self.tokens_per_second
@@ -90,6 +91,8 @@ class InMemoryRateLimiter:
                 'X-RateLimit-Remaining': str(max(0, int(tokens))),
                 'X-RateLimit-Reset': str(int(now + wait_seconds)),
             }
+            if not allowed:
+                headers['Retry-After'] = str(max(1, math.ceil(wait_seconds)))
             
             return allowed, headers
     
@@ -174,9 +177,10 @@ class RedisRateLimiter:
             }
             
             if not allowed:
+                headers['Retry-After'] = str(self.window_seconds)
                 logger.warning(
                     "Rate limit exceeded",
-                    client_key=client_key[:16] + "...",
+                    client_key=client_key,
                     count=current_count
                 )
             
@@ -218,24 +222,49 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 
+EXEMPT_PATHS = frozenset({'/health', '/metrics'})
+
+
+def _digest(value: str) -> str:
+    """Short, non-reversible bucket id: raw API keys never become Redis keys or log fields."""
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()[:16]
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """
     FastAPI middleware for rate limiting.
-    
+
     Usage:
         app.add_middleware(RateLimitMiddleware, redis_client=redis_client)
+        app.add_middleware(RateLimitMiddleware, limiter=InMemoryRateLimiter(60, 5))
+
+    Bucketing: a request carrying an ``X-API-Key`` header is limited per hashed key;
+    other requests are limited per client IP. When ``api_key_validator`` is given,
+    only keys it accepts get their own bucket; invalid keys fall back to the IP
+    bucket, so rotating made-up keys cannot buy fresh quota. ``X-Forwarded-For`` is only honoured
+    when ``trust_forwarded_for`` is set (i.e. behind a proxy that overwrites it),
+    because otherwise any caller could rotate the header to get a fresh bucket.
     """
-    
-    def __init__(self, app, redis_client=None):
+
+    def __init__(
+        self, app, redis_client=None, limiter=None, trust_forwarded_for=None,
+        api_key_validator=None,
+    ):
         super().__init__(app)
-        self.limiter = get_rate_limiter(redis_client)
+        self.api_key_validator = api_key_validator
+        self.limiter = limiter if limiter is not None else get_rate_limiter(redis_client)
+        if trust_forwarded_for is None:
+            trust_forwarded_for = os.getenv(
+                'RATE_LIMIT_TRUST_FORWARDED_FOR', 'false'
+            ).strip().lower() in {'1', 'true', 'yes', 'on'}
+        self.trust_forwarded_for = trust_forwarded_for
     
     async def dispatch(self, request: Request, call_next):
         # Extract client identifier
         client_key = self._get_client_key(request)
         
         # Skip rate limiting for health checks
-        if request.url.path in ['/health', '/metrics']:
+        if request.url.path in EXEMPT_PATHS:
             return await call_next(request)
         
         # Check rate limit
@@ -261,16 +290,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         Extract client identifier for rate limiting.
         Priority: API Key > X-Forwarded-For > Client IP
         """
-        # Use API key if present
+        # Use a hash of the API key if present (never the raw key or a prefix of it)
         api_key = request.headers.get('X-API-Key')
-        if api_key:
-            return f"api:{api_key[:16]}"
-        
-        # Use forwarded IP (for load balancer)
-        forwarded_for = request.headers.get('X-Forwarded-For')
-        if forwarded_for:
-            return f"ip:{forwarded_for.split(',')[0].strip()}"
-        
-        # Fall back to client IP
+        if api_key and (self.api_key_validator is None or self.api_key_validator(api_key)):
+            return f"api:{_digest(api_key)}"
+
+        # Forwarded IP only behind a trusted proxy
+        if self.trust_forwarded_for:
+            forwarded_for = request.headers.get('X-Forwarded-For')
+            if forwarded_for:
+                return f"ip:{forwarded_for.split(',')[0].strip()}"
+
+        # Fall back to the socket peer
         client_ip = request.client.host if request.client else 'unknown'
         return f"ip:{client_ip}"
