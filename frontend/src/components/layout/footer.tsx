@@ -1,14 +1,15 @@
-﻿"use client";
+"use client";
 
 import Link from 'next/link';
 import Image from 'next/image';
 import { Github, Linkedin, Mail } from 'lucide-react';
 
-const pageLinks: Array<{ label: string; href: "/" | "/architecture" | "/stack" | "/demo" }> = [
+const pageLinks: Array<{ label: string; href: "/" | "/architecture" | "/stack" | "/demo" | "/analytics" }> = [
     { label: 'Home', href: '/' },
     { label: 'Architecture', href: '/architecture' },
     { label: 'Tech Stack', href: '/stack' },
     { label: 'Demo', href: '/demo' },
+    { label: 'Model results', href: '/analytics' },
 ];
 
 const connectLinks = [
@@ -30,7 +31,7 @@ export function Footer() {
                         <div className="md:col-span-2 space-y-6">
                             <Link href="/" className="flex items-center gap-3 group">
                                 <div className="w-12 h-12 rounded-xl overflow-hidden shadow-lg shadow-white/10 group-hover:shadow-white/20 transition-all duration-300 group-hover:scale-105">
-                                    <Image src="/icon.svg" alt="GraphGuard" width={48} height={48} className="w-full h-full object-cover" />
+                                    <Image src="/icon.svg" alt="" width={48} height={48} className="w-full h-full object-cover" />
                                 </div>
                                 <span className="text-2xl font-bold bg-gradient-to-r from-zinc-200 to-zinc-400 bg-clip-text text-transparent">
                                     GraphGuard
@@ -44,9 +45,9 @@ export function Footer() {
 
                         {/* Pages Column */}
                         <div>
-                            <h3 className="font-bold text-sm uppercase tracking-wider text-white mb-6">
+                            <h2 className="font-bold text-sm uppercase tracking-wider text-white mb-6">
                                 Pages
-                            </h3>
+                            </h2>
                             <ul className="space-y-4 text-sm text-zinc-400">
                                 {pageLinks.map((link) => (
                                     <li key={link.href}>
@@ -63,9 +64,9 @@ export function Footer() {
 
                         {/* Connect Column */}
                         <div>
-                            <h3 className="font-bold text-sm uppercase tracking-wider text-white mb-6">
+                            <h2 className="font-bold text-sm uppercase tracking-wider text-white mb-6">
                                 Connect
-                            </h3>
+                            </h2>
                             <ul className="space-y-4 text-sm text-zinc-400">
                                 {connectLinks.map((link) => (
                                     <li key={link.label}>
@@ -75,7 +76,7 @@ export function Footer() {
                                             rel="noopener noreferrer"
                                             className="hover:text-zinc-200 transition-colors flex items-center gap-2 group"
                                         >
-                                            <link.icon className="w-4 h-4 group-hover:scale-110 transition-transform" />
+                                            <link.icon aria-hidden="true" className="w-4 h-4 group-hover:scale-110 transition-transform" />
                                             {link.label}
                                         </a>
                                     </li>
@@ -86,12 +87,15 @@ export function Footer() {
                 </div>
 
                 {/* Bottom Bar */}
-                <div className="max-w-7xl mx-auto pt-12 mt-12 border-t border-white/5 flex flex-col md:flex-row items-center justify-between gap-6 text-sm text-zinc-500">
+                <div className="max-w-7xl mx-auto pt-12 mt-12 border-t border-white/5 flex flex-col md:flex-row items-center justify-between gap-6 text-sm text-zinc-400">
                     <p>© {currentYear} GraphGuard. All rights reserved.</p>
                     <button
                         type="button"
-                        onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-                        className="text-white/60 hover:text-white transition-colors"
+                        onClick={() => {
+                            window.scrollTo({ top: 0 });
+                            document.getElementById('main')?.focus({ preventScroll: true });
+                        }}
+                        className="text-white/70 hover:text-white transition-colors"
                     >
                         Back to top
                     </button>

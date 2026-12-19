@@ -1,4 +1,4 @@
-﻿export type RagSource = {
+export type RagSource = {
     id: string;
     score: number;
     metadata: Record<string, unknown>;
@@ -62,8 +62,8 @@ export async function queryRag(question: string, index?: string): Promise<RagRes
         body: JSON.stringify({ question, index }),
     });
     if (!res.ok) {
-        const text = await res.text();
-        throw new Error(text || `RAG query failed: ${res.status}`);
+        // The body may be a proxy HTML page, so it is never shown to the reader.
+        throw new Error(`The copilot answered with an error (HTTP ${res.status}).`);
     }
     return res.json();
 }
@@ -79,8 +79,8 @@ export async function ingestRepo(index?: string, rootPath = "."): Promise<RagIng
         }),
     });
     if (!res.ok) {
-        const text = await res.text();
-        throw new Error(text || `RAG ingest failed: ${res.status}`);
+        // The body may be a proxy HTML page, so it is never shown to the reader.
+        throw new Error(`The copilot answered with an error (HTTP ${res.status}).`);
     }
     return res.json();
 }

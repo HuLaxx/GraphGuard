@@ -132,6 +132,7 @@ export default function ArchitecturePage() {
     return (
         <div className="min-h-screen bg-transparent">
             <Header />
+            <main id="main" tabIndex={-1} className="outline-none">
 
             {/* Hero */}
             <section className="relative pt-28 pb-16 overflow-hidden">
@@ -180,44 +181,44 @@ export default function ArchitecturePage() {
                                 ))}
                             </div>
 
-                            <div className="flex justify-center"><ArrowDown className="w-6 h-6 text-zinc-600" /></div>
+                            <div className="flex justify-center"><ArrowDown className="w-6 h-6 text-zinc-400" /></div>
 
                             {/* Ingestion */}
                             <div className="flex justify-center">
                                 <div className="px-8 py-4 bg-zinc-500/10 border border-zinc-500/30 rounded-xl text-center">
                                     <p className="text-zinc-300 font-semibold">Kafka + Flink CEP</p>
-                                    <p className="text-zinc-500 text-sm">Event streaming & pattern detection (local)</p>
+                                    <p className="text-zinc-400 text-sm">Event streaming & pattern detection (local)</p>
                                 </div>
                             </div>
 
                             <div className="flex justify-center gap-8">
-                                <ArrowDown className="w-6 h-6 text-zinc-600" />
-                                <ArrowDown className="w-6 h-6 text-zinc-600" />
+                                <ArrowDown className="w-6 h-6 text-zinc-400" />
+                                <ArrowDown className="w-6 h-6 text-zinc-400" />
                             </div>
 
                             {/* Processing */}
                             <div className="flex justify-center gap-8 flex-wrap">
                                 <div className="px-6 py-3 bg-zinc-500/10 border border-zinc-500/30 rounded-xl text-center">
                                     <p className="text-zinc-300 font-medium">Feature Store</p>
-                                    <p className="text-zinc-500 text-xs">Feast + Redis cache</p>
+                                    <p className="text-zinc-400 text-xs">Feast + Redis cache</p>
                                 </div>
                                 <div className="px-6 py-3 bg-zinc-500/10 border border-zinc-500/30 rounded-xl text-center">
                                     <p className="text-zinc-300 font-medium">ML Scoring</p>
-                                    <p className="text-zinc-500 text-xs">XGBoost serving, GAT training</p>
+                                    <p className="text-zinc-400 text-xs">XGBoost serving, GAT training</p>
                                 </div>
                                 <div className="px-6 py-3 bg-zinc-500/10 border border-zinc-500/30 rounded-xl text-center">
                                     <p className="text-zinc-300 font-medium">Neo4j Analysis</p>
-                                    <p className="text-zinc-500 text-xs">PageRank + communities (local)</p>
+                                    <p className="text-zinc-400 text-xs">PageRank + communities (local)</p>
                                 </div>
                             </div>
 
-                            <div className="flex justify-center"><ArrowDown className="w-6 h-6 text-zinc-600" /></div>
+                            <div className="flex justify-center"><ArrowDown className="w-6 h-6 text-zinc-400" /></div>
 
                             {/* Output */}
                             <div className="flex justify-center">
                                 <div className="px-8 py-4 bg-zinc-500/10 border border-zinc-500/30 rounded-xl text-center">
                                     <p className="text-zinc-300 font-semibold">Dashboard + SHAP + RAG</p>
-                                    <p className="text-zinc-500 text-sm">Case queue, explainability, copilot</p>
+                                    <p className="text-zinc-400 text-sm">Case queue, explainability, copilot</p>
                                 </div>
                             </div>
                         </div>
@@ -250,7 +251,7 @@ export default function ArchitecturePage() {
                                                         width={20}
                                                         height={20}
                                                         src={getLogoUrl(comp.name)}
-                                                        alt={comp.name}
+                                                        alt=""
                                                         className="w-5 h-5 opacity-80"
                                                         onError={(e) => {
                                                             (e.target as HTMLImageElement).style.display = 'none';
@@ -259,7 +260,7 @@ export default function ArchitecturePage() {
                                                 </div>
                                                 <div className="min-w-0">
                                                     <p className="font-medium text-zinc-200 truncate">{comp.name}</p>
-                                                    <p className="text-xs text-zinc-500 truncate">{comp.full}</p>
+                                                    <p className="text-xs text-zinc-400 truncate">{comp.full}</p>
                                                 </div>
                                             </div>
                                         ))}
@@ -326,8 +327,8 @@ export default function ArchitecturePage() {
                     <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-8">
                         <div className="flex items-center gap-3 mb-6">
                             <Cloud className="w-6 h-6 text-zinc-200" />
-                            <h3 className="text-xl font-semibold text-zinc-100">Free-tier Demo Targets</h3>
-                            <span className="ml-auto text-xs text-zinc-500">Planned deployment map</span>
+                            <h2 className="text-xl font-semibold text-zinc-100">Free-tier Demo Targets</h2>
+                            <span className="ml-auto text-xs text-zinc-400">Planned deployment map</span>
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                             {[
@@ -337,11 +338,11 @@ export default function ArchitecturePage() {
                             ].map((item) => (
                                 <div key={item.name} className="rounded-xl border border-zinc-800 bg-zinc-950/40 p-4">
                                     <p className="text-zinc-100 font-medium">{item.name}</p>
-                                    <p className="text-sm text-zinc-500 mt-1">{item.desc}</p>
+                                    <p className="text-sm text-zinc-400 mt-1">{item.desc}</p>
                                 </div>
                             ))}
                         </div>
-                        <p className="text-xs text-zinc-500 mt-4">
+                        <p className="text-xs text-zinc-400 mt-4">
                             Heavy services (Kafka, Neo4j, Flink) stay local for the full pipeline.
                         </p>
                     </div>
@@ -361,6 +362,7 @@ export default function ArchitecturePage() {
                 </div>
             </section>
 
+            </main>
             <Footer />
         </div>
     );

@@ -28,7 +28,7 @@ const script = Merienda({
 });
 
 export const metadata: Metadata = {
-    title: "GraphGuard | Graph-based fraud investigation",
+    title: { default: "GraphGuard | Graph-based fraud investigation", template: "%s | GraphGuard" },
     description: "Finds fraud rings hidden in the links between accounts: Kafka to Neo4j, an XGBoost model behind an MLflow release gate, SHAP explanations and signed analyst review. Synthetic data only.",
     keywords: ["fraud detection", "graph analytics", "machine learning", "real-time", "financial security"],
 };
@@ -41,6 +41,7 @@ export default function RootLayout({
     return (
         <html lang="en" className={`dark ${script.variable} ${display.variable}`} suppressHydrationWarning>
             <body className={`${inter.variable} font-sans antialiased bg-zinc-950 text-zinc-100`} suppressHydrationWarning>
+                <a href="#main" className="skip-link">Skip to content</a>
                 <div className="fixed inset-0 pointer-events-none overflow-hidden z-0" aria-hidden="true">
                     <div
                         className="absolute top-0 left-1/4 w-[700px] h-[700px] bg-gradient-to-r from-zinc-200/12 via-zinc-400/10 to-zinc-200/12 rounded-full blur-[150px] animate-pulse"

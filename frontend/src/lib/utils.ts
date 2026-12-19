@@ -5,11 +5,11 @@ export function cn(...inputs: ClassValue[]) {
     return twMerge(clsx(inputs));
 }
 
-export function formatCurrency(amount: number, currency: string = "USD"): string {
-    return new Intl.NumberFormat("en-US", {
-        style: "currency",
-        currency,
-    }).format(amount);
+/** Never assumes a currency: an amount without one is shown as a bare number. */
+export function formatCurrency(amount: number | null, currency: string | null): string {
+    if (amount === null) return "Unknown";
+    if (!currency || !/^[A-Za-z]{3}$/.test(currency)) return `${amount.toFixed(2)} (currency unknown)`;
+    return new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(amount);
 }
 
 export function formatNumber(value: number): string {
@@ -22,46 +22,27 @@ export function formatPercent(value: number, decimals: number = 1): string {
     return `${(value * 100).toFixed(decimals)}%`;
 }
 
-export function formatDate(date: string | Date): string {
-    return new Intl.DateTimeFormat("en-US", {
-        month: "short",
+export function formatDate(date: string | null): string {
+    const parsed = date === null ? NaN : Date.parse(date);
+    if (Number.isNaN(parsed)) return "Unknown";
+    return new Intl.DateTimeFormat("en-GB", {
         day: "numeric",
+        month: "short",
         hour: "2-digit",
         minute: "2-digit",
-    }).format(new Date(date));
+    }).format(parsed);
 }
 
-export function getFraudScoreColor(score: number): string {
-    if (score >= 0.8) return "text-red-400";
-    if (score >= 0.6) return "text-amber-400";
-    if (score >= 0.4) return "text-amber-300";
-    return "text-emerald-400";
-}
-
-export function getFraudBgColor(score: number): string {
-    if (score >= 0.8) return "bg-red-500/10 text-red-400";
-    if (score >= 0.6) return "bg-amber-500/10 text-amber-400";
-    if (score >= 0.4) return "bg-amber-500/10 text-amber-300";
-    return "bg-emerald-500/10 text-emerald-400";
+export function formatStatus(status: string): string {
+    const words = status.toLowerCase().replaceAll("_", " ");
+    return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export function getPriorityColor(priority: string): string {
     const colors: Record<string, string> = {
-        CRITICAL: "bg-red-600 text-white",
-        HIGH: "bg-red-500 text-white",
-        MEDIUM: "bg-amber-500 text-zinc-900",
-        LOW: "bg-emerald-500 text-zinc-900",
+        CRITICAL: "bg-red-700 text-white",
+        HIGH: "bg-red-500/15 text-red-300 border-red-500/40",
+        MEDIUM: "bg-amber-500/15 text-amber-300 border-amber-500/40",
     };
-    return colors[priority] || "bg-zinc-600 text-white";
-}
-
-export function getStatusColor(status: string): string {
-    const colors: Record<string, string> = {
-        PENDING: "bg-zinc-700 text-zinc-300",
-        IN_REVIEW: "bg-cyan-500/10 text-cyan-400 border border-cyan-500/20",
-        RESOLVED_FRAUD: "bg-red-500/10 text-red-400 border border-red-500/20",
-        RESOLVED_LEGITIMATE: "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20",
-        ESCALATED: "bg-amber-500/10 text-amber-400 border border-amber-500/20",
-    };
-    return colors[status] || "bg-zinc-700 text-zinc-400";
+    return colors[priority] || "bg-zinc-700 text-zinc-100";
 }
