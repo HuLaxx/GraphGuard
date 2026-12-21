@@ -14,6 +14,7 @@ on:
       - 'ml/retrieval/**'
       - 'tests/unit/test_case_retrieval.py'
       - 'requirements-retrieval-ci.txt'
+      - 'docs/CASE_RETRIEVAL.md'
       - '.github/workflows/case-retrieval.yml'
   push:
     branches: [main]

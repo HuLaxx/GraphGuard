@@ -25,6 +25,8 @@ A graph-informed fraud investigation project exploring **event ingestion, relati
 - [Synthetic research model card](docs/MODEL_CARD.md): XGBoost test PR-AUC 0.7650, **test FPR 9.375%** despite a validation FPR target of 5%; no real-world fraud accuracy, fairness, or automated decision claims.
 - [Run the signed local analyst desk](docs/LOCAL_REVIEW_DASHBOARD.md) · [Source-to-case architecture](docs/VERIFIED_ARCHITECTURE.md) · [Live evidence register](docs/EVIDENCE_REGISTER.md). The publicly hosted GraphQL demo is **illustrative** and is **not** the signed Python case service.
 
+- [Similar-case retrieval on Qdrant](docs/CASE_RETRIEVAL.md) ([PR #27](https://github.com/HuLaxx/GraphGuard/pull/27), synthetic): a case embedder learned on training fraud rings, a point-in-time filter inside the Qdrant search, and a CI release gate on held-out rings. In CI against a real Qdrant container, recall@10 was 0.895 vs 0.621 for an unweighted baseline, with 0 point-in-time violations. The API p95 was 6.65 ms at concurrency 1 (shared runner, not an SLA). It is not yet wired into the analyst UI. Skills and their proof: [SKILLS_EVIDENCE.md](docs/SKILLS_EVIDENCE.md).
+
 **Still required for genuine 100/100 release readiness:** independent licensed data with defensible cold-start labels, enterprise OIDC/MFA and audited retention, independently anchored case audit, tested production load/alerts/rollback, reviewed infrastructure cost and approved deployment/teardown, external security and model review, and explicit merge approvals. None are implied by local synthetic CI.
 ## Case opening / One event is not the whole story
 

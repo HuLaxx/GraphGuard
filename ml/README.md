@@ -12,6 +12,10 @@ The current verified path is a **synthetic, local decision-support research expe
 | Hash-pinned synthetic model scoring | Requires the trusted model-manifest digest, accepted source/feature hash and feature version [PR #7](https://github.com/HuLaxx/GraphGuard/pull/7); see [verified scoring](../docs/VERIFIED_SYNTHETIC_SCORING.md) |
 | **True model-derived SHAP attribution** | XGBoost's native exact TreeSHAP in **log odds** and analytic linear-model Shapley, with reconstruction and replay tests [PR #8](https://github.com/HuLaxx/GraphGuard/pull/8); see [attribution evidence](../docs/VERIFIED_SHAP.md) |
 
+## Similar-case retrieval on Qdrant ([PR #27](https://github.com/HuLaxx/GraphGuard/pull/27))
+
+`ml/retrieval/` embeds closed synthetic cases with a metric learned on training rings (shrinkage LDA). It indexes them in Qdrant with a payload-indexed point-in-time filter and serves the nearest prior cases over an authenticated FastAPI endpoint. A recall@k / MRR / nDCG release gate runs against a real Qdrant container in CI. See [CASE_RETRIEVAL.md](../docs/CASE_RETRIEVAL.md) for the numbers and their limits. The data is synthetic, and the retriever is not yet wired into the analyst UI.
+
 **SHAP is an attribution of the trained model's behavior, not a causal explanation of fraud.** Existing synthetic XGBoost holdout false-positive rate was 9.375%, exceeding its 5% validation target. No automated account/payment decisions are supported.
 
 ## Experimental/unfinished components
