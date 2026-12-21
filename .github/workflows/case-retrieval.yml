@@ -1,0 +1,236 @@
+name: Similar-case retrieval (Qdrant)
+
+# Synthetic fraud-ring cases -> learned case embedder -> real Qdrant server (HNSW,
+# payload-indexed point-in-time filter) -> FastAPI retrieval service, verified with:
+# unit tests + coverage, recall@k / MRR / nDCG release gate on held-out rings,
+# ANN-vs-exact overlap, idempotent re-ingest, HTTP parity, p50/p95/p99 latency,
+# and refusal to start with a mismatched embedder. Results are posted to the PR
+# (log tails on failure). SYNTHETIC ONLY; latency is from a shared runner, not an SLA.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ml/retrieval/**'
+      - 'tests/unit/test_case_retrieval.py'
+      - 'requirements-retrieval-ci.txt'
+      - '.github/workflows/case-retrieval.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ml/retrieval/**'
+      - 'tests/unit/test_case_retrieval.py'
+      - 'requirements-retrieval-ci.txt'
+      - '.github/workflows/case-retrieval.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: case-retrieval-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OUT: .local/retrieval
+  LOGS: .local/logs
+  QDRANT_URL: http://127.0.0.1:6333
+  PORT: '8095'
+  # Throwaway CI-only key for a loopback server; not a secret.
+  GRAPHGUARD_RETRIEVAL_API_KEY: ci-retrieval-key-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  case-retrieval:
+    name: Qdrant retrieval (tests, recall@k gate, HTTP parity, latency, skew guard)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      qdrant:
+        image: qdrant/qdrant:v1.12.5
+        ports:
+          - 6333:6333
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-retrieval-ci.txt
+
+      - name: Install CPU-only retrieval dependencies
+        run: |
+          python -m pip install -r requirements-retrieval-ci.txt
+          mkdir -p "$OUT" "$LOGS"
+
+      - name: Wait for the Qdrant server
+        id: qdrant
+        continue-on-error: true
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS "$QDRANT_URL/readyz" > /dev/null; then
+              curl -fsS "$QDRANT_URL/" | tee "$LOGS/qdrant-version.json"; echo; exit 0
+            fi
+            sleep 1
+          done
+          echo "Qdrant did not become ready" | tee "$LOGS/qdrant-version.json"; exit 1
+
+      - name: Unit tests (local-mode Qdrant) with coverage
+        id: pytest
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m pytest tests/unit/test_case_retrieval.py -v -W ignore::UserWarning \
+            --cov=ml.retrieval \
+            --cov-report=term --cov-report=json:.local/coverage.json 2>&1 | tee "$LOGS/pytest.log"
+
+      - name: Evaluate against the Qdrant server and enforce the release gate
+        id: evaluate
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -W ignore -m ml.retrieval.evaluate --qdrant-url "$QDRANT_URL" \
+            --report-dir "$OUT" --embedder-out "$OUT/embedder.json" 2>&1 | tee "$LOGS/evaluate.log"
+
+      - name: Start the retrieval service (real uvicorn, hash-pinned embedder)
+        id: serve
+        continue-on-error: true
+        run: |
+          export GRAPHGUARD_CASE_EMBEDDER="$OUT/embedder.json"
+          export GRAPHGUARD_CASE_EMBEDDER_SHA256="$(sha256sum "$OUT/embedder.json" | cut -d' ' -f1)"
+          nohup python -m uvicorn ml.retrieval.service:create_app --factory \
+            --host 127.0.0.1 --port "$PORT" --log-level warning > "$LOGS/server.log" 2>&1 &
+          echo $! > .local/server.pid
+          for i in $(seq 1 60); do
+            if curl -fsS "http://127.0.0.1:$PORT/ready" > "$LOGS/ready.json"; then
+              cat "$LOGS/ready.json"; echo; exit 0
+            fi
+            sleep 1
+          done
+          echo "service did not become ready"; exit 1
+
+      - name: HTTP contract, parity with Qdrant, point-in-time and latency
+        id: http
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -W ignore -m ml.retrieval.http_check --base-url "http://127.0.0.1:$PORT" \
+            --qdrant-url "$QDRANT_URL" --embedder "$OUT/embedder.json" \
+            --report "$OUT/http-check.json" 2>&1 | tee "$LOGS/http.log"
+          curl -fsS "http://127.0.0.1:$PORT/metrics" | grep '^graphguard_retrieval_requests_total' | tee "$LOGS/metrics.txt"
+
+      - name: A mismatched embedder must refuse to start (train/serve skew guard)
+        id: skew
+        continue-on-error: true
+        run: |
+          python -c "from ml.retrieval.evaluate import build_split; from ml.retrieval.embedding import fit_standardized; \
+          fit_standardized(list(build_split(42)[1].train)).save('$OUT/wrong-embedder.json')"
+          set +e
+          GRAPHGUARD_CASE_EMBEDDER="$OUT/wrong-embedder.json" timeout 60 python -m uvicorn \
+            ml.retrieval.service:create_app --factory --host 127.0.0.1 --port 8096 > "$LOGS/skew.log" 2>&1
+          code=$?
+          set -e
+          echo "exit code $code"
+          grep -o "ServiceConfigError: .*" "$LOGS/skew.log" | tail -1 | tee .local/skew-reason.txt
+          test "$code" -ne 0 && test "$code" -ne 124 && grep -q "embedder mismatch" "$LOGS/skew.log"
+
+      - name: Stop the service
+        if: always()
+        run: |
+          if [ -f .local/server.pid ]; then kill "$(cat .local/server.pid)" 2>/dev/null || true; fi
+
+      - name: Build the results comment
+        if: always()
+        env:
+          QDRANT: ${{ steps.qdrant.outcome }}
+          PYTEST: ${{ steps.pytest.outcome }}
+          EVALUATE: ${{ steps.evaluate.outcome }}
+          SERVE: ${{ steps.serve.outcome }}
+          HTTP: ${{ steps.http.outcome }}
+          SKEW: ${{ steps.skew.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          logs, out = Path(os.environ["LOGS"]), Path(os.environ["OUT"])
+          steps = [("Qdrant server ready", "QDRANT", "qdrant-version.json"),
+                   ("Unit tests + coverage", "PYTEST", "pytest.log"),
+                   ("Evaluation + release gate (Qdrant server)", "EVALUATE", "evaluate.log"),
+                   ("Service start", "SERVE", "server.log"),
+                   ("HTTP contract / parity / latency", "HTTP", "http.log"),
+                   ("Mismatched embedder refused", "SKEW", "skew.log")]
+          ok = all(os.environ[k] == "success" for _, k, _ in steps)
+          out_lines = ["<!-- graphguard-case-retrieval -->",
+                       f"## Similar-case retrieval on Qdrant: {'PASSED' if ok else 'FAILED'}",
+                       f"Commit `{os.environ['SHA'][:7]}` · [run]({os.environ['RUN_URL']}) · synthetic data, shared GitHub runner, not an SLA.", "",
+                       "| Step | Result |", "| --- | --- |"]
+          out_lines += [f"| {n} | {'pass' if os.environ[k] == 'success' else os.environ[k].upper()} |" for n, k, _ in steps]
+          version = logs / "qdrant-version.json"
+          if version.exists():
+              out_lines += ["", f"**Qdrant server:** `{version.read_text().strip()[:200]}`"]
+          pytest_log = logs / "pytest.log"
+          if pytest_log.exists():
+              text = pytest_log.read_text(errors="replace").splitlines()
+              summary = [l for l in text if (" passed" in l or " failed" in l) and "==" in l]
+              total = [l for l in text if l.startswith("TOTAL")]
+              out_lines += [f"**pytest:** `{summary[-1].strip('= ') if summary else 'no summary'}`"]
+              if total:
+                  out_lines.append(f"**coverage (ml.retrieval, all modules incl. the HTTP checker run only in the step below):** `{total[-1].split()[-1]}`")
+          for title, path in (("Retrieval quality on the Qdrant server", out / "retrieval-eval.md"),
+                              ("Over real HTTP (uvicorn, 1 worker)", out / "http-check.md")):
+              if path.exists():
+                  out_lines += ["", f"### {title}", "", path.read_text()]
+          reason = Path(".local/skew-reason.txt")
+          if reason.exists() and reason.read_text().strip():
+              out_lines += [f"- Mismatched embedder: refused to start with `{reason.read_text().strip()[:200]}`"]
+          if not ok:
+              out_lines += ["", "### Log tails"]
+              for name, k, file in steps:
+                  path = logs / file
+                  if os.environ[k] != "success" and path.exists():
+                      tail = path.read_text(errors="replace").splitlines()[-60:]
+                      out_lines += [f"<details open><summary>{name}: {file} (last 60 lines)</summary>", "", "```",
+                                    *tail, "```", "</details>"]
+              server = logs / "server.log"
+              if server.exists() and os.environ["SERVE"] == "success" and os.environ["HTTP"] != "success":
+                  out_lines += ["<details><summary>server.log (last 40 lines)</summary>", "", "```",
+                                *server.read_text(errors="replace").splitlines()[-40:], "```", "</details>"]
+          Path(".local/comment.md").write_text("\n".join(out_lines) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:
+              handle.write("\n".join(out_lines) + "\n")
+          PY
+
+      - name: Post the results to the PR
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+            -F body=@.local/comment.md > /dev/null
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphguard-case-retrieval
+          path: |
+            .local/retrieval/
+            .local/coverage.json
+            .local/comment.md
+            .local/logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail if any step failed
+        if: always()
+        run: |
+          for s in "${{ steps.qdrant.outcome }}" "${{ steps.pytest.outcome }}" "${{ steps.evaluate.outcome }}" \
+                   "${{ steps.serve.outcome }}" "${{ steps.http.outcome }}" "${{ steps.skew.outcome }}"; do
+            [ "$s" = "success" ] || { echo "a verification step did not succeed: $s"; exit 1; }
+          done
