@@ -1,0 +1,10 @@
+{
+  "description": "Release gate for similar-case retrieval on SYNTHETIC held-out rings. Quality gates only; latency is reported, not gated, because shared CI runners are noisy.",
+  "k": 10,
+  "min_recall_at_k": 0.8,
+  "min_mrr": 0.85,
+  "min_ndcg_at_k": 0.78,
+  "max_point_in_time_violations": 0,
+  "min_ann_overlap_at_k": 0.95,
+  "min_recall_lift_over_baseline": 0.1
+}
