@@ -48,11 +48,12 @@ class QdrantCaseStore:
             collection_name=self.collection,
             vectors_config={VECTOR_NAME: models.VectorParams(size=dim, distance=models.Distance.COSINE)},
             # Build the HNSW graph even for a small collection and let the query
-            # planner use it for filtered searches (both thresholds are in KB),
-            # so the search is genuinely approximate and the exact comparison
-            # below means something. Defaults would full-scan a set this small.
+            # planner use it for filtered searches (both thresholds are in KB;
+            # 10 is the server's minimum full-scan threshold), so most searches
+            # are genuinely approximate and the exact comparison below means
+            # something. The defaults would full-scan a collection this small.
             hnsw_config=models.HnswConfigDiff(m=hnsw_m, ef_construct=ef_construct,
-                                              full_scan_threshold=1),
+                                              full_scan_threshold=10),
             optimizers_config=models.OptimizersConfigDiff(indexing_threshold=1),
         )
         self.client.create_payload_index(self.collection, "closed_at_ms",
