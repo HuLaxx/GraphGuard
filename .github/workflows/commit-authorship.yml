@@ -1,0 +1,47 @@
+name: Commit authorship
+
+# Single-maintainer repository: every commit in a pull request must be
+# authored by the maintainer (or a GitHub bot), with no co-author or
+# session trailers, so the history and contributor list stay accurate.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  authorship:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check commit authors and trailers
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          ALLOWED: rahulkhanke786@gmail.com 79760312+HuLaxx@users.noreply.github.com noreply@github.com
+        run: |
+          set -euo pipefail
+          allowed() {
+            case "$1" in *"[bot]@users.noreply.github.com") return 0 ;; esac
+            for e in $ALLOWED; do [ "$1" = "$e" ] && return 0; done
+            return 1
+          }
+          fail=0
+          commits=$(git rev-list "$BASE..$HEAD")
+          for c in $commits; do
+            short=${c:0:8}
+            ae=$(git log -1 --format=%ae "$c"); ce=$(git log -1 --format=%ce "$c")
+            allowed "$ae" || { echo "::error::$short author <$ae> is not a maintainer identity"; fail=1; }
+            allowed "$ce" || { echo "::error::$short committer <$ce> is not a maintainer identity"; fail=1; }
+            if git log -1 --format=%B "$c" | grep -qiE '^(co-authored-by:|[a-z]+-session: *https?://)'; then
+              echo "::error::$short has a co-author or session trailer:"
+              git log -1 --format=%B "$c" | grep -iE '^(co-authored-by:|[a-z]+-session:)' | sed 's/^/    /'
+              fail=1
+            fi
+          done
+          [ "$fail" -eq 0 ] && echo "All $(echo "$commits" | grep -c .) commits pass."
+          exit "$fail"
