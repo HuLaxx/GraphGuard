@@ -46,14 +46,14 @@ thresholds is in each CI results comment.
 
 ## Gate results
 
-`python -m ml.drift.pipeline evaluate`. The numbers below come from the run linked in
-[IMPROVEMENT_LOG.md](IMPROVEMENT_LOG.md). Stable traffic covers 10 seeds × 1,500 events, with a checkpoint every
+`python -m ml.drift.pipeline evaluate`. The numbers below come from
+[CI run 51665695002](https://github.com/HuLaxx/GraphGuard/actions/runs/51665695002). Stable traffic covers 10 seeds × 1,500 events, with a checkpoint every
 25 events once the window holds 250. Each shift run is 600 stable events followed by 1,200 shifted events, over
 5 seeds.
 
 | Scenario | What changes | Detected | Worst delay (events after the change) | Top signals |
 | --- | --- | --- | --- | --- |
-| stable | nothing | 0 critical checkpoints in 510; warning rate 0.98% | n/a | n/a |
+| stable | nothing | 0 critical checkpoints in 510; warning rate 0.59% | n/a | n/a |
 | amount_inflation | legitimate amounts ×1.6 | 5/5 | 300 | `current_amount`, score |
 | device_farm | legitimate shared-device rate 8% → 35% | 5/5 | 375 | `device_distinct_users_7d`, `user_distinct_devices_30d` |
 | fraud_surge | fraud prior 12% → 35% | 5/5 | 700 | device-sharing features (score PSI alone is slower) |
@@ -61,7 +61,7 @@ thresholds is in each CI results comment.
 
 **The blind spot is asserted, not hidden.** In `label_only_concept` every feature is byte-for-byte identical to
 `stable` (a test asserts this), and the gate requires that no PSI alert fires. Yet recall at the validation
-threshold falls from **0.758 to 0.180**. A label-free monitor cannot see concept drift. Catching it needs delayed
+threshold falls from **0.767 to 0.180**. A label-free monitor cannot see concept drift. Catching it needs delayed
 labels (analyst verdicts and chargebacks) joined back to scores. That is the next step, and nothing here claims
 to cover it.
 
