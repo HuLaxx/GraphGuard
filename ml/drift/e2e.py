@@ -105,7 +105,10 @@ class Harness:
         deadline = time.monotonic() + (timeout or self.timeout)
         started = time.monotonic()
         while time.monotonic() < deadline:
-            value = predicate()
+            try:
+                value = predicate()
+            except httpx.TransportError:
+                value = None  # the process may still be starting: keep polling until the deadline
             if value:
                 elapsed = round(time.monotonic() - started, 2)
                 self.say(f"ok: {description} after {elapsed}s")
