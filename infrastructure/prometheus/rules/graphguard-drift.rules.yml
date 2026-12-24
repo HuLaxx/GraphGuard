@@ -1,0 +1,91 @@
+# Alert rules for the GraphGuard drift monitor (ml/drift/service.py).
+# Thresholds are not hard-coded here: each signal exports its own calibrated
+# warning and critical PSI (graphguard_drift_psi_*_threshold), so the rules stay
+# valid when the reference profile is rebuilt for a new champion model.
+# Unit tests: graphguard-drift.rules.test.yml (promtool test rules).
+# SYNTHETIC ONLY: calibrated on the repo's seeded generator.
+groups:
+  - name: graphguard-drift
+    rules:
+      - alert: GraphGuardScoreDriftCritical
+        expr: graphguard_drift_psi{signal="score"} > graphguard_drift_psi_critical_threshold{signal="score"}
+        for: 5m
+        labels:
+          severity: critical
+          team: fraud-ml
+        annotations:
+          summary: "Champion score distribution has shifted (PSI {{ $value | printf \"%.3f\" }})"
+          description: >-
+            The live score window differs from the reference profile beyond its calibrated critical PSI
+            for 5 minutes. Check the top drifting feature in /v1/drift, the analyst alert rate and recent
+            upstream changes before trusting the model's thresholds.
+          runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+
+      - alert: GraphGuardScoreDriftWarning
+        expr: graphguard_drift_psi{signal="score"} > graphguard_drift_psi_warning_threshold{signal="score"}
+        for: 10m
+        labels:
+          severity: warning
+          team: fraud-ml
+        annotations:
+          summary: "Champion score distribution is drifting (PSI {{ $value | printf \"%.3f\" }})"
+          runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+
+      - alert: GraphGuardFeatureDriftCritical
+        expr: graphguard_drift_psi{signal!="score"} > graphguard_drift_psi_critical_threshold{signal!="score"}
+        for: 10m
+        labels:
+          severity: critical
+          team: fraud-ml
+        annotations:
+          summary: "Feature {{ $labels.signal }} has shifted (PSI {{ $value | printf \"%.3f\" }})"
+          description: >-
+            A model input moved beyond its calibrated critical PSI for 10 minutes. The score may not have
+            moved yet; this is the earliest warning that the champion is seeing traffic unlike its reference.
+          runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+
+      - alert: GraphGuardDriftWindowUnderfilled
+        expr: graphguard_drift_window_events < graphguard_drift_window_min_events
+        for: 30m
+        labels:
+          severity: info
+          team: fraud-ml
+        annotations:
+          summary: "Drift monitor window has too few events to report PSI"
+          description: Drift is not being measured. Expected after a restart; otherwise check the score-event producer.
+          runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+
+      - alert: GraphGuardDriftEventsStale
+        expr: >-
+          (time() - graphguard_drift_last_event_timestamp_seconds > 900)
+          and graphguard_drift_last_event_timestamp_seconds > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: fraud-ml
+        annotations:
+          summary: "No score events for over 15 minutes"
+          description: The PSI shown is computed on old traffic. Check the scoring service's event emitter.
+          runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+
+      - alert: GraphGuardDriftModelMismatch
+        expr: increase(graphguard_drift_events_total{outcome="model_mismatch"}[10m]) > 0
+        labels:
+          severity: warning
+          team: fraud-ml
+        annotations:
+          summary: "Score events from a model the reference profile does not describe"
+          description: >-
+            Events carry a model hash other than the profile's. Usually a new champion was promoted without
+            rebuilding the reference profile; these events are excluded from PSI.
+          runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+
+      - alert: GraphGuardDriftMonitorDown
+        expr: up{job="graphguard-drift-monitor"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: fraud-ml
+        annotations:
+          summary: "Drift monitor is not being scraped"
+          runbook: docs/LIVE_DRIFT_MONITORING.md#runbook

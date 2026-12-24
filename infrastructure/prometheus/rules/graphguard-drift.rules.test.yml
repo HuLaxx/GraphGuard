@@ -1,0 +1,151 @@
+# promtool test rules infrastructure/prometheus/rules/graphguard-drift.rules.test.yml
+rule_files:
+  - graphguard-drift.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Score PSI jumps from 0.05 to 0.40 at minute 6. Critical (0.25, for 5m) fires
+  # at minute 11; warning (0.10, for 10m) fires only at minute 16.
+  - interval: 1m
+    input_series:
+      - series: 'graphguard_drift_psi{job="graphguard-drift-monitor",instance="m:8811",signal="score"}'
+        values: '0.05x5 0.4x20'
+      - series: 'graphguard_drift_psi_warning_threshold{job="graphguard-drift-monitor",instance="m:8811",signal="score"}'
+        values: '0.1x25'
+      - series: 'graphguard_drift_psi_critical_threshold{job="graphguard-drift-monitor",instance="m:8811",signal="score"}'
+        values: '0.25x25'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GraphGuardScoreDriftCritical
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GraphGuardScoreDriftCritical
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: GraphGuardScoreDriftCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, team: fraud-ml, job: graphguard-drift-monitor, instance: "m:8811", signal: score}
+            exp_annotations:
+              summary: "Champion score distribution has shifted (PSI 0.400)"
+              description: "The live score window differs from the reference profile beyond its calibrated critical PSI for 5 minutes. Check the top drifting feature in /v1/drift, the analyst alert rate and recent upstream changes before trusting the model's thresholds."
+              runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+      - eval_time: 12m
+        alertname: GraphGuardScoreDriftWarning
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: GraphGuardScoreDriftWarning
+        exp_alerts:
+          - exp_labels: {severity: warning, team: fraud-ml, job: graphguard-drift-monitor, instance: "m:8811", signal: score}
+            exp_annotations:
+              summary: "Champion score distribution is drifting (PSI 0.400)"
+              runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+
+  # Per-signal thresholds: the same PSI of 0.40 pages on current_amount (critical 0.25)
+  # but not on the noisy 30-day feature whose calibrated critical is 0.566.
+  # A NaN PSI (window not yet filled) never alerts.
+  - interval: 1m
+    input_series:
+      - series: 'graphguard_drift_psi{job="graphguard-drift-monitor",instance="m:8811",signal="current_amount"}'
+        values: '0.4x30'
+      - series: 'graphguard_drift_psi_critical_threshold{job="graphguard-drift-monitor",instance="m:8811",signal="current_amount"}'
+        values: '0.25x30'
+      - series: 'graphguard_drift_psi{job="graphguard-drift-monitor",instance="m:8811",signal="user_distinct_devices_30d"}'
+        values: '0.4x30'
+      - series: 'graphguard_drift_psi_critical_threshold{job="graphguard-drift-monitor",instance="m:8811",signal="user_distinct_devices_30d"}'
+        values: '0.566x30'
+      - series: 'graphguard_drift_psi{job="graphguard-drift-monitor",instance="m:8811",signal="device_txn_count_7d"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+      - series: 'graphguard_drift_psi_critical_threshold{job="graphguard-drift-monitor",instance="m:8811",signal="device_txn_count_7d"}'
+        values: '0.35x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GraphGuardFeatureDriftCritical
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GraphGuardFeatureDriftCritical
+        exp_alerts:
+          - exp_labels: {severity: critical, team: fraud-ml, job: graphguard-drift-monitor, instance: "m:8811", signal: current_amount}
+            exp_annotations:
+              summary: "Feature current_amount has shifted (PSI 0.400)"
+              description: "A model input moved beyond its calibrated critical PSI for 10 minutes. The score may not have moved yet; this is the earliest warning that the champion is seeing traffic unlike its reference."
+              runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+
+  # Window below min_events for 30 minutes: drift is not being measured.
+  - interval: 1m
+    input_series:
+      - series: 'graphguard_drift_window_events{job="graphguard-drift-monitor",instance="m:8811"}'
+        values: '100x40'
+      - series: 'graphguard_drift_window_min_events{job="graphguard-drift-monitor",instance="m:8811"}'
+        values: '250x40'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: GraphGuardDriftWindowUnderfilled
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: GraphGuardDriftWindowUnderfilled
+        exp_alerts:
+          - exp_labels: {severity: info, team: fraud-ml, job: graphguard-drift-monitor, instance: "m:8811"}
+            exp_annotations:
+              summary: "Drift monitor window has too few events to report PSI"
+              description: "Drift is not being measured. Expected after a restart; otherwise check the score-event producer."
+              runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+
+  # Last event at t=60s. time() - 60 > 900 from t=961s (minute 17); with for: 5m it fires from minute 22.
+  # A monitor that never received an event (timestamp 0) is the underfilled alert's job, not this one.
+  - interval: 1m
+    input_series:
+      - series: 'graphguard_drift_last_event_timestamp_seconds{job="graphguard-drift-monitor",instance="m:8811"}'
+        values: '60x40'
+      - series: 'graphguard_drift_last_event_timestamp_seconds{job="graphguard-drift-monitor",instance="idle:8811"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 21m
+        alertname: GraphGuardDriftEventsStale
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: GraphGuardDriftEventsStale
+        exp_alerts:
+          - exp_labels: {severity: warning, team: fraud-ml, job: graphguard-drift-monitor, instance: "m:8811"}
+            exp_annotations:
+              summary: "No score events for over 15 minutes"
+              description: "The PSI shown is computed on old traffic. Check the scoring service's event emitter."
+              runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+
+  # Events from an unprofiled model fire at once; the alert clears 10 minutes after they stop.
+  - interval: 1m
+    input_series:
+      - series: 'graphguard_drift_events_total{job="graphguard-drift-monitor",instance="m:8811",outcome="model_mismatch"}'
+        values: '0x5 3 3 3x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GraphGuardDriftModelMismatch
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: GraphGuardDriftModelMismatch
+        exp_alerts:
+          - exp_labels: {severity: warning, team: fraud-ml, job: graphguard-drift-monitor, instance: "m:8811", outcome: model_mismatch}
+            exp_annotations:
+              summary: "Score events from a model the reference profile does not describe"
+              description: "Events carry a model hash other than the profile's. Usually a new champion was promoted without rebuilding the reference profile; these events are excluded from PSI."
+              runbook: docs/LIVE_DRIFT_MONITORING.md#runbook
+      - eval_time: 20m
+        alertname: GraphGuardDriftModelMismatch
+        exp_alerts: []
+
+  # Scrape target down for 2 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="graphguard-drift-monitor",instance="m:8811"}'
+        values: '1 1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GraphGuardDriftMonitorDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: GraphGuardDriftMonitorDown
+        exp_alerts:
+          - exp_labels: {severity: critical, team: fraud-ml, job: graphguard-drift-monitor, instance: "m:8811"}
+            exp_annotations:
+              summary: "Drift monitor is not being scraped"
+              runbook: docs/LIVE_DRIFT_MONITORING.md#runbook

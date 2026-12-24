@@ -125,10 +125,28 @@ services:
       - "9090:9090"
     volumes:
       - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./infrastructure/prometheus/rules:/etc/prometheus/rules:ro
       - prometheus_data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
+
+  # Live drift monitor for served scores (ml/drift). Build the profile first:
+  #   python -m ml.drift.pipeline build --workspace .local/drift
+  drift-monitor:
+    build:
+      context: .
+      dockerfile: infrastructure/drift-monitor/Dockerfile
+    container_name: graphguard-drift-monitor
+    ports:
+      - "8811:8811"
+    environment:
+      GRAPHGUARD_DRIFT_API_KEY: ${GRAPHGUARD_DRIFT_API_KEY:?set in .env}
+      GRAPHGUARD_DRIFT_PROFILE_SHA256: ${GRAPHGUARD_DRIFT_PROFILE_SHA256:-}
+    volumes:
+      - ./.local/drift:/profile:ro
+    read_only: true
+    profiles: ["monitoring"]
 
   grafana:
     image: grafana/grafana:10.2.0
