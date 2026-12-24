@@ -1,0 +1,302 @@
+name: Live drift monitoring
+
+# Champion recipe -> calibrated reference profile -> drift detection gate on held-out
+# seeds -> real uvicorn monitor scraped by a real Prometheus running the production
+# alert rules -> container smoke. Results are posted to the PR, with log tails on
+# failure. SYNTHETIC ONLY; latency comes from a shared runner and is not an SLA.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ml/drift/**'
+      - 'ml/training/pit_baselines.py'
+      - 'data-eng/consumers/point_in_time_features.py'
+      - 'tests/unit/test_live_drift.py'
+      - 'infrastructure/prometheus/**'
+      - 'infrastructure/drift-monitor/**'
+      - 'requirements-drift-*.txt'
+      - 'requirements-ml-ci.txt'
+      - 'docker-compose.yml'
+      - 'docs/LIVE_DRIFT_MONITORING.md'
+      - 'docs/IMPROVEMENT_LOG.md'
+      - 'docs/SKILLS_EVIDENCE.md'
+      - '.github/workflows/drift-monitoring.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ml/drift/**'
+      - 'ml/training/pit_baselines.py'
+      - 'data-eng/consumers/point_in_time_features.py'
+      - 'infrastructure/prometheus/**'
+      - 'infrastructure/drift-monitor/**'
+      - 'requirements-drift-*.txt'
+      - '.github/workflows/drift-monitoring.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: drift-monitoring-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OUT: .local/drift
+  LOGS: .local/logs
+  PROM_VERSION: '2.55.1'
+  # sha256sums.txt of the official v2.55.1 release
+  PROM_SHA256: 19700bdd42ec31ee162e4079ebda4cd0a44432df4daa637141bdbea4b1cd8927
+  PORT: '8811'
+  # Throwaway CI-only key for a loopback server; not a secret.
+  GRAPHGUARD_DRIFT_API_KEY: ci-drift-key-${{ github.run_id }}-${{ github.run_attempt }}-local
+
+jobs:
+  drift:
+    name: Drift gate, Prometheus alert rules end to end, container smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-drift-ci.txt
+
+      - name: Install CPU-only dependencies and the Prometheus release (checksum-verified)
+        run: |
+          python -m pip install -r requirements-drift-ci.txt
+          mkdir -p "$OUT" "$LOGS" .local/bin
+          curl -fsSL -o .local/prom.tgz \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/prometheus-${PROM_VERSION}.linux-amd64.tar.gz"
+          echo "${PROM_SHA256}  .local/prom.tgz" | sha256sum -c -
+          tar -xzf .local/prom.tgz -C .local --strip-components=1 \
+            "prometheus-${PROM_VERSION}.linux-amd64/prometheus" "prometheus-${PROM_VERSION}.linux-amd64/promtool"
+          mv .local/prometheus .local/promtool .local/bin/
+          .local/bin/promtool --version | head -1 | tee "$LOGS/promtool-version.txt"
+
+      - name: Unit tests with coverage
+        id: pytest
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m pytest tests/unit/test_live_drift.py -v -W ignore::DeprecationWarning \
+            --cov=ml.drift --cov-config=ml/drift/.coveragerc \
+            --cov-report=term --cov-report=json:.local/coverage.json 2>&1 | tee "$LOGS/pytest.log"
+
+      - name: Alert rules (promtool check, unit tests, mutation check, repo Prometheus config)
+        id: rules
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            .local/bin/promtool check rules infrastructure/prometheus/rules/graphguard-drift.rules.yml
+            .local/bin/promtool test rules infrastructure/prometheus/rules/graphguard-drift.rules.test.yml
+            .local/bin/promtool check config infrastructure/prometheus/prometheus.yml
+            # The rule tests must catch a broken rule: compare feature PSI against zero instead of its threshold.
+            mkdir -p .local/mutant
+            sed 's/signal!="score"} > graphguard_drift_psi_critical_threshold/signal!="score"} > 0 * graphguard_drift_psi_critical_threshold/' \
+              infrastructure/prometheus/rules/graphguard-drift.rules.yml > .local/mutant/graphguard-drift.rules.yml
+            cp infrastructure/prometheus/rules/graphguard-drift.rules.test.yml .local/mutant/
+            if cmp -s infrastructure/prometheus/rules/graphguard-drift.rules.yml .local/mutant/graphguard-drift.rules.yml; then
+              echo "mutation did not apply"; exit 1
+            fi
+            if .local/bin/promtool test rules .local/mutant/graphguard-drift.rules.test.yml > .local/mutant/out.txt 2>&1; then
+              echo "MUTANT SURVIVED: rule tests did not catch a threshold-free feature alert"; exit 1
+            fi
+            echo "mutant killed: rule tests fail when the feature alert ignores its calibrated threshold"
+          } 2>&1 | tee "$LOGS/rules.log"
+
+      - name: Train the champion recipe, build and calibrate the reference profile
+        id: build
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m ml.drift.pipeline build --workspace "$OUT" 2>&1 | tee "$LOGS/build.log"
+
+      - name: Drift detection gate on held-out seeds
+        id: evaluate
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m ml.drift.pipeline evaluate --workspace "$OUT" --report "$OUT/evaluation.json" \
+            --markdown "$OUT/evaluation.md" 2>&1 | tee "$LOGS/evaluate.log"
+
+      - name: End to end with a real Prometheus and the production rules
+        id: e2e
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m ml.drift.pipeline traffic --workspace "$OUT" --segments stable:1000,amount_inflation:800 \
+            --seed 6001 --out "$OUT/e2e-traffic.jsonl"
+          python -m ml.drift.e2e prepare --rules infrastructure/prometheus/rules/graphguard-drift.rules.yml \
+            --out .local/prom --target "127.0.0.1:$PORT" --for-seconds 6 --interval 2
+          export GRAPHGUARD_DRIFT_PROFILE="$OUT/reference_profile.json"
+          export GRAPHGUARD_DRIFT_PROFILE_SHA256="$(sha256sum "$GRAPHGUARD_DRIFT_PROFILE" | cut -d' ' -f1)"
+          nohup python -m uvicorn --factory ml.drift.service:app_from_env --host 127.0.0.1 --port "$PORT" \
+            --log-level warning > "$LOGS/server.log" 2>&1 &
+          echo $! > .local/server.pid
+          nohup .local/bin/prometheus --config.file=.local/prom/prometheus.yml --storage.tsdb.path=.local/promdata \
+            --web.listen-address=127.0.0.1:9090 > "$LOGS/prometheus.log" 2>&1 &
+          echo $! > .local/prometheus.pid
+          python -m ml.drift.e2e run --monitor "http://127.0.0.1:$PORT" --prometheus http://127.0.0.1:9090 \
+            --traffic "$OUT/e2e-traffic.jsonl" --stable-events 1000 \
+            --expect GraphGuardScoreDriftCritical --expect GraphGuardFeatureDriftCritical:current_amount \
+            --monitor-pid "$(cat .local/server.pid)" --report "$OUT/e2e.json" --markdown "$OUT/e2e.md" \
+            2>&1 | tee "$LOGS/e2e.log"
+
+      - name: Container smoke (non-root image, read-only profile mount, refuses a wrong pin)
+        id: container
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            docker build -q -f infrastructure/drift-monitor/Dockerfile -t graphguard-drift-monitor:ci .
+            docker run -d --name drift -p 8812:8811 --read-only -e GRAPHGUARD_DRIFT_API_KEY \
+              -v "$PWD/$OUT:/profile:ro" graphguard-drift-monitor:ci
+            for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8812/healthz && break; sleep 1; done; echo
+            test "$(docker exec drift id -u)" = "10001"
+            head -n 100 "$OUT/e2e-traffic.jsonl" | python -c "import json,sys; print(json.dumps({'events':[json.loads(l) for l in sys.stdin]}))" \
+              | curl -fsS -X POST -H "X-API-Key: $GRAPHGUARD_DRIFT_API_KEY" -H 'content-type: application/json' \
+                --data @- http://127.0.0.1:8812/v1/score-events; echo
+            curl -fsS http://127.0.0.1:8812/metrics | grep -E '^graphguard_drift_(events_total|window_events)'
+            docker image inspect graphguard-drift-monitor:ci --format 'image size: {{.Size}} bytes'
+            set +e
+            docker run --rm -e GRAPHGUARD_DRIFT_API_KEY -e GRAPHGUARD_DRIFT_PROFILE_SHA256="$(printf '0%.0s' $(seq 64))" \
+              -v "$PWD/$OUT:/profile:ro" graphguard-drift-monitor:ci > .local/wrong-pin.log 2>&1
+            code=$?
+            set -e
+            echo "wrong profile pin: exit code $code"
+            test "$code" -ne 0 && grep -q "does not match the pinned value" .local/wrong-pin.log
+            echo "wrong profile pin refused at startup"
+          } 2>&1 | tee "$LOGS/container.log"
+
+      - name: Stop background processes
+        if: always()
+        run: |
+          for f in .local/server.pid .local/prometheus.pid; do
+            if [ -f "$f" ]; then kill "$(cat "$f")" 2>/dev/null || true; fi
+          done
+          docker rm -f drift > /dev/null 2>&1 || true
+
+      - name: Build the results comment
+        if: always()
+        env:
+          PYTEST: ${{ steps.pytest.outcome }}
+          RULES: ${{ steps.rules.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          EVALUATE: ${{ steps.evaluate.outcome }}
+          E2E: ${{ steps.e2e.outcome }}
+          CONTAINER: ${{ steps.container.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          logs, out = Path(os.environ["LOGS"]), Path(os.environ["OUT"])
+          steps = [("Unit tests + coverage", "PYTEST", "pytest.log"),
+                   ("Alert rules: promtool check/test + mutation", "RULES", "rules.log"),
+                   ("Champion + calibrated reference profile", "BUILD", "build.log"),
+                   ("Drift detection gate (held-out seeds)", "EVALUATE", "evaluate.log"),
+                   ("End to end: uvicorn + Prometheus + rules", "E2E", "e2e.log"),
+                   ("Container smoke", "CONTAINER", "container.log")]
+          ok = all(os.environ[k] == "success" for _, k, _ in steps)
+          lines = ["<!-- graphguard-live-drift -->",
+                   f"## Live drift monitoring: {'PASSED' if ok else 'FAILED'}",
+                   f"Commit `{os.environ['SHA'][:7]}` · [run]({os.environ['RUN_URL']}) · synthetic data, shared GitHub runner, not an SLA.", "",
+                   "| Step | Result |", "| --- | --- |"]
+          lines += [f"| {n} | {'pass' if os.environ[k] == 'success' else os.environ[k].upper()} |" for n, k, _ in steps]
+          pytest_log = logs / "pytest.log"
+          if pytest_log.exists():
+              text = pytest_log.read_text(errors="replace").splitlines()
+              summary = [l for l in text if (" passed" in l or " failed" in l) and "==" in l]
+              total = [l for l in text if l.startswith("TOTAL")]
+              lines += ["", f"**pytest:** `{summary[-1].strip('= ') if summary else 'no summary'}`"]
+              if total:
+                  lines.append(f"**coverage (ml.drift, e2e harness excluded: it runs in its own step):** `{total[-1].split()[-1]}`")
+          rules = logs / "rules.log"
+          if rules.exists():
+              killed = [l for l in rules.read_text().splitlines() if "mutant killed" in l or "rules found" in l]
+              lines += [f"**rules:** {'; '.join(dict.fromkeys(l.strip() for l in killed))}"]
+          build = out / "build.json"
+          if build.exists():
+              b = json.loads(build.read_text())
+              lines += [f"**profile:** model `{b['model_sha256'][:12]}`, profile `{b['profile_content_sha256'][:12]}`, "
+                        f"{b['reference_events']} reference events"]
+          profile = out / "reference_profile.json"
+          if profile.exists():
+              p = json.loads(profile.read_text())
+              rows = sorted(p["thresholds"].items(), key=lambda kv: -kv[1]["critical"])
+              lines += ["", "<details><summary>Calibrated per-signal thresholds</summary>", "",
+                        "| Signal | Stable max PSI (calibration seeds) | Warning | Critical |", "| --- | --- | --- | --- |"]
+              lines += [f"| {k} | {p['calibration']['null_max_psi'][k]:.4f} | {v['warning']:.4f} | {v['critical']:.4f} |" for k, v in rows]
+              lines += ["", "</details>"]
+          for path in (out / "evaluation.md", out / "e2e.md"):
+              if path.exists():
+                  lines += ["", path.read_text()]
+          container = logs / "container.log"
+          if container.exists():
+              keep = [l for l in container.read_text(errors="replace").splitlines()
+                      if l.startswith(("image size", "wrong profile pin", "graphguard_drift"))]
+              lines += ["", "**container:** " + "; ".join(keep)]
+          if not ok:
+              lines += ["", "### Log tails"]
+              for name, k, file in steps:
+                  path = logs / file
+                  if os.environ[k] != "success" and path.exists():
+                      tail = path.read_text(errors="replace").splitlines()[-60:]
+                      lines += [f"<details open><summary>{name}: {file} (last 60 lines)</summary>", "", "```", *tail, "```", "</details>"]
+              for extra in ("server.log", "prometheus.log"):
+                  path = logs / extra
+                  if path.exists() and os.environ["E2E"] != "success":
+                      lines += [f"<details><summary>{extra} (last 30 lines)</summary>", "", "```",
+                                *path.read_text(errors="replace").splitlines()[-30:], "```", "</details>"]
+              wrong = Path(".local/wrong-pin.log")
+              if wrong.exists() and os.environ["CONTAINER"] != "success":
+                  lines += ["<details><summary>wrong-pin.log (last 20 lines)</summary>", "", "```",
+                            *wrong.read_text(errors="replace").splitlines()[-20:], "```", "</details>"]
+          Path(".local/comment.md").write_text("\n".join(lines) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:
+              handle.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Post the results to the PR
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+            -F body=@.local/comment.md > /dev/null
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphguard-live-drift
+          path: |
+            .local/drift/build.json
+            .local/drift/reference_profile.json
+            .local/drift/evaluation.json
+            .local/drift/evaluation.md
+            .local/drift/e2e.json
+            .local/drift/e2e.md
+            .local/coverage.json
+            .local/comment.md
+            .local/logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail if any step failed
+        if: always()
+        run: |
+          for s in "${{ steps.pytest.outcome }}" "${{ steps.rules.outcome }}" "${{ steps.build.outcome }}" \
+                   "${{ steps.evaluate.outcome }}" "${{ steps.e2e.outcome }}" "${{ steps.container.outcome }}"; do
+            [ "$s" = "success" ] || { echo "a verification step did not succeed: $s"; exit 1; }
+          done

@@ -1,0 +1,7 @@
+# Live drift monitoring CI: champion recipe (CPU xgboost), monitor service, e2e harness.
+# No cloud credentials, no model downloads.
+-r requirements-ml-ci.txt
+-r requirements-drift-serve.txt
+pytest-cov>=5.0,<8.0
+httpx>=0.27,<1.0
+pyyaml>=6.0,<7.0

@@ -5,6 +5,10 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+rule_files:
+  # Relative to this file; docker-compose mounts the directory at /etc/prometheus/rules.
+  - rules/graphguard-drift.rules.yml
+
 scrape_configs:
   - job_name: 'prometheus'
     static_configs:
@@ -13,6 +17,11 @@ scrape_configs:
   - job_name: 'graphguard-api'
     static_configs:
       - targets: ['host.docker.internal:8000']
+    metrics_path: /metrics
+
+  - job_name: 'graphguard-drift-monitor'
+    static_configs:
+      - targets: ['drift-monitor:8811']
     metrics_path: /metrics
 
   - job_name: 'kafka-exporter'

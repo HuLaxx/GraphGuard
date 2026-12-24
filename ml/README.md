@@ -20,7 +20,8 @@ The current verified path is a **synthetic, local decision-support research expe
 - `training/gat_model.py` contains an implementation, but graph sampling, reproducible training, validation and comparison with tabular baselines remain **unverified**. No GAT accuracy or GAT-in-production claim.
 - `training/ensemble_model.py` is not a verified real-data ensemble. Its fixed weights are not evidence of optimization.
 - `serving/api.py` is a legacy, separate API/feature namespace. This release does **not** assert that it loads the `pit-v1` model, runs real SHAP, authenticates reviewers or persists a human-reviewed fraud case.
-- MLflow experiment provenance, registry approval/rollback, model drift, public dataset evaluation, cold-start entities, production observability and independent cloud cost governance remain future work.
+- Live score and feature drift monitoring now exists for the synthetic champion recipe ([`ml/drift`](drift), [docs](../docs/LIVE_DRIFT_MONITORING.md)). It is label-free, so it does not detect concept drift.
+- MLflow experiment provenance, registry approval/rollback, delayed-label performance monitoring, public dataset evaluation, cold-start entities, production observability and independent cloud cost governance remain future work.
 
 ## Reproduce and review
 
