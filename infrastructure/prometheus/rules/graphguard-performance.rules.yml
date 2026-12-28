@@ -1,0 +1,92 @@
+# Delayed-label model performance alerts for the GraphGuard champion.
+# Metrics come from ml/performance/service.py (job "graphguard-performance-monitor").
+# The service already applies the statistical decision (one-sided Wilson bounds against a
+# calibrated reference); these rules add persistence, routing and the label-feed checks.
+# Tested with: promtool test rules graphguard-performance.rules.test.yml
+groups:
+  - name: graphguard-model-performance
+    rules:
+      - alert: GraphGuardModelPrecisionCritical
+        expr: graphguard_perf_metric_status{metric="precision"} == 2
+        for: 1h
+        labels:
+          severity: critical
+          team: fraud-ml
+        annotations:
+          summary: "Champion precision has dropped below its calibrated floor"
+          description: >-
+            The 99.5% upper bound of precision on the matured 14-day window is below
+            reference minus margin. Analysts are confirming far fewer flags as fraud:
+            check for a new legitimate pattern being flagged, then consider rollback.
+          runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+
+      - alert: GraphGuardModelRecallCritical
+        expr: graphguard_perf_metric_status{metric="recall"} == 2
+        for: 1h
+        labels:
+          severity: critical
+          team: fraud-ml
+        annotations:
+          summary: "Champion recall has dropped below its calibrated floor"
+          description: >-
+            Chargebacks show approved fraud the model did not flag. The window is 45+ days
+            old by design, so the change started weeks ago: retrain on recent labels.
+          runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+
+      - alert: GraphGuardModelPerformanceWarning
+        expr: graphguard_perf_metric_status == 1
+        for: 6h
+        labels:
+          severity: warning
+          team: fraud-ml
+        annotations:
+          summary: "Champion {{ $labels.metric }} is trending below its floor (95% bound)"
+          runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+
+      - alert: GraphGuardModelPerformanceUnmeasurable
+        expr: graphguard_perf_metric_status == -1
+        for: 1d
+        labels:
+          severity: warning
+          team: fraud-ml
+        annotations:
+          summary: "Not enough labels to measure champion {{ $labels.metric }}"
+          description: >-
+            Too few labelled cases or too many flagged cases without a verdict. The monitor
+            refuses to report a biased number; fix the label feed before trusting silence.
+          runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+
+      - alert: GraphGuardLabelFeedStale
+        expr: graphguard_perf_label_staleness_seconds > graphguard_perf_label_staleness_threshold_seconds
+        for: 15m
+        labels:
+          severity: critical
+          team: fraud-ops
+        annotations:
+          summary: "No {{ $labels.source }} labels within the policy limit"
+          description: >-
+            Performance monitoring is blind while the label feed is down. Precision and
+            recall alerts cannot fire; check the case-management export.
+          runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+
+      - alert: GraphGuardScoresFromUnexpectedModel
+        expr: increase(graphguard_perf_scores_ingested_total{outcome="other_model"}[30m]) > 0
+        labels:
+          severity: warning
+          team: fraud-ml
+        annotations:
+          summary: "Score events from a model other than the monitored champion"
+          description: >-
+            These events are excluded from precision and recall. A rollout happened without
+            a new performance reference, or the monitor is pinned to a stale champion.
+          runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+
+      - alert: GraphGuardPerformanceMonitorDown
+        expr: up{job="graphguard-performance-monitor"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          team: fraud-ml
+        annotations:
+          summary: "The performance monitor is not being scraped"
+          runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
