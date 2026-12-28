@@ -1,0 +1,248 @@
+name: Delayed-label performance monitoring
+
+# Champion recipe -> reference precision/recall calibrated on stable calibration seeds
+# (and the whole gate checked there) -> gate on held-out seeds across label-only
+# scenarios -> promtool rule tests with mutation checks -> real uvicorn HTTP check with
+# p50/p95/p99. Results are posted to the PR, with log tails on failure.
+# SYNTHETIC ONLY; latency comes from a shared runner and is not an SLA.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ml/performance/**'
+      - 'ml/training/pit_baselines.py'
+      - 'data-eng/consumers/point_in_time_features.py'
+      - 'data-eng/consumers/transaction_ledger.py'
+      - 'tests/unit/test_performance_monitoring.py'
+      - 'infrastructure/prometheus/rules/graphguard-performance.rules*.yml'
+      - 'scripts/check_performance_rule_mutants.sh'
+      - 'requirements-performance-ci.txt'
+      - 'requirements-ml-ci.txt'
+      - 'docs/MODEL_PERFORMANCE_MONITORING.md'
+      - 'docs/IMPROVEMENT_LOG.md'
+      - 'docs/SKILLS_EVIDENCE.md'
+      - '.github/workflows/performance-monitoring.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ml/performance/**'
+      - 'ml/training/pit_baselines.py'
+      - 'infrastructure/prometheus/rules/graphguard-performance.rules*.yml'
+      - 'requirements-performance-ci.txt'
+      - '.github/workflows/performance-monitoring.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: performance-monitoring-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OUT: .local/performance
+  LOGS: .local/logs
+  PROM_VERSION: '2.55.1'
+  # sha256sums.txt of the official v2.55.1 release (same pin as the drift workflow)
+  PROM_SHA256: 19700bdd42ec31ee162e4079ebda4cd0a44432df4daa637141bdbea4b1cd8927
+  PORT: '8821'
+  # Throwaway CI-only key for a loopback server; not a secret.
+  GRAPHGUARD_PERF_API_KEY: ci-perf-key-${{ github.run_id }}-${{ github.run_attempt }}-local
+
+jobs:
+  performance:
+    name: Performance gate (delayed labels), alert rules, real HTTP check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-performance-ci.txt
+
+      - name: Install CPU-only dependencies and promtool (checksum-verified)
+        run: |
+          python -m pip install -r requirements-performance-ci.txt
+          mkdir -p "$OUT" "$LOGS" .local/bin
+          curl -fsSL -o .local/prom.tgz \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/prometheus-${PROM_VERSION}.linux-amd64.tar.gz"
+          echo "${PROM_SHA256}  .local/prom.tgz" | sha256sum -c -
+          tar -xzf .local/prom.tgz -C .local --strip-components=1 "prometheus-${PROM_VERSION}.linux-amd64/promtool"
+          mv .local/promtool .local/bin/
+          .local/bin/promtool --version | head -1 | tee "$LOGS/promtool-version.txt"
+
+      - name: Unit tests with coverage
+        id: pytest
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m pytest tests/unit/test_performance_monitoring.py -v -W ignore::DeprecationWarning \
+            --cov=ml.performance --cov-config=ml/performance/.coveragerc \
+            --cov-report=term --cov-report=json:.local/coverage.json 2>&1 | tee "$LOGS/pytest.log"
+
+      - name: Alert rules (promtool check, unit tests, mutation check)
+        id: rules
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            .local/bin/promtool check rules infrastructure/prometheus/rules/graphguard-performance.rules.yml
+            .local/bin/promtool test rules infrastructure/prometheus/rules/graphguard-performance.rules.test.yml
+            scripts/check_performance_rule_mutants.sh .local/bin/promtool
+          } 2>&1 | tee "$LOGS/rules.log"
+
+      - name: Train the champion recipe, calibrate the reference, check the gate on calibration seeds
+        id: build
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m ml.performance.pipeline build --workspace "$OUT" --jobs 4 2>&1 | tee "$LOGS/build.log"
+
+      - name: Performance gate on held-out seeds
+        id: evaluate
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m ml.performance.pipeline evaluate --workspace "$OUT" --report "$OUT/evaluation.json" \
+            --markdown "$OUT/evaluation.md" 2>&1 | tee "$LOGS/evaluate.log"
+
+      - name: Real HTTP check (uvicorn, SQLite file store, p50/p95/p99)
+        id: http
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          export GRAPHGUARD_PERF_REFERENCE="$OUT/reference.json"
+          export GRAPHGUARD_PERF_REFERENCE_SHA256="$(sha256sum "$GRAPHGUARD_PERF_REFERENCE" | cut -d' ' -f1)"
+          export GRAPHGUARD_PERF_DB="$OUT/monitor.sqlite3"
+          nohup python -m uvicorn --factory ml.performance.service:app_from_env --host 127.0.0.1 --port "$PORT" \
+            --log-level warning > "$LOGS/server.log" 2>&1 &
+          echo $! > .local/server.pid
+          python -m ml.performance.http_check --workspace "$OUT" --base-url "http://127.0.0.1:$PORT" \
+            --report "$OUT/http.json" --markdown "$OUT/http.md" 2>&1 | tee "$LOGS/http.log"
+          # The same reference with a wrong pin must refuse to start.
+          set +e
+          GRAPHGUARD_PERF_REFERENCE_SHA256="$(printf '0%.0s' $(seq 64))" timeout 20 \
+            python -m uvicorn --factory ml.performance.service:app_from_env --port 8822 > .local/wrong-pin.log 2>&1
+          code=$?
+          set -e
+          echo "wrong reference pin: exit code $code" | tee -a "$LOGS/http.log"
+          test "$code" -ne 0 -a "$code" -ne 124 && grep -q "does not match the pinned value" .local/wrong-pin.log
+          echo "wrong reference pin refused at startup" | tee -a "$LOGS/http.log"
+
+      - name: Stop background processes
+        if: always()
+        run: |
+          if [ -f .local/server.pid ]; then kill "$(cat .local/server.pid)" 2>/dev/null || true; fi
+
+      - name: Build the results comment
+        if: always()
+        env:
+          PYTEST: ${{ steps.pytest.outcome }}
+          RULES: ${{ steps.rules.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          EVALUATE: ${{ steps.evaluate.outcome }}
+          HTTP: ${{ steps.http.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          logs, out = Path(os.environ["LOGS"]), Path(os.environ["OUT"])
+          steps = [("Unit tests + coverage", "PYTEST", "pytest.log"),
+                   ("Alert rules: promtool check/test + mutation", "RULES", "rules.log"),
+                   ("Champion + reference + gate on calibration seeds", "BUILD", "build.log"),
+                   ("Performance gate (held-out seeds)", "EVALUATE", "evaluate.log"),
+                   ("Real HTTP check + wrong-pin refusal", "HTTP", "http.log")]
+          ok = all(os.environ[k] == "success" for _, k, _ in steps)
+          lines = ["<!-- graphguard-performance-monitoring -->",
+                   f"## Delayed-label performance monitoring: {'PASSED' if ok else 'FAILED'}",
+                   f"Commit `{os.environ['SHA'][:7]}` · [run]({os.environ['RUN_URL']}) · synthetic data, shared GitHub runner, not an SLA.", "",
+                   "| Step | Result |", "| --- | --- |"]
+          lines += [f"| {n} | {'pass' if os.environ[k] == 'success' else os.environ[k].upper()} |" for n, k, _ in steps]
+          pytest_log = logs / "pytest.log"
+          if pytest_log.exists():
+              text = pytest_log.read_text(errors="replace").splitlines()
+              summary = [l for l in text if (" passed" in l or " failed" in l) and "==" in l]
+              total = [l for l in text if l.startswith("TOTAL")]
+              lines += ["", f"**pytest:** `{summary[-1].strip('= ') if summary else 'no summary'}`"]
+              if total:
+                  lines.append(f"**coverage (ml.performance; the HTTP harness runs in its own step):** `{total[-1].split()[-1]}`")
+          rules = logs / "rules.log"
+          if rules.exists():
+              keep = [l.strip() for l in rules.read_text().splitlines() if "mutant killed" in l or "rules found" in l or l.strip() == "SUCCESS"]
+              lines += [f"**rules:** {'; '.join(dict.fromkeys(keep))}"]
+          build = out / "build.json"
+          if build.exists():
+              b = json.loads(build.read_text())
+              r, c = b["reference"], b["calibration_check"]
+              lines += [f"**reference:** model `{r['model_sha256'][:12]}` (threshold {r['threshold']:.4f}), precision **{r['precision']:.3f}**, "
+                        f"recall **{r['recall']:.3f}** from seeds {r['calibration_seeds']}; on those seeds {c['critical']} critical, "
+                        f"{c['warning']}/{c['measured']} warning, {c['stale']} stale; gate on calibration seeds "
+                        f"{'passed' if b['calibration_gate']['passed'] else 'FAILED'}"]
+          for path in (out / "evaluation.md", out / "http.md"):
+              if path.exists():
+                  lines += ["", path.read_text()]
+          http = logs / "http.log"
+          if http.exists():
+              keep = [l for l in http.read_text(errors="replace").splitlines() if l.startswith("wrong reference pin")]
+              if keep:
+                  lines += ["", "**startup pin:** " + "; ".join(keep)]
+          if not ok:
+              lines += ["", "### Log tails"]
+              for name, k, file in steps:
+                  path = logs / file
+                  if os.environ[k] != "success" and path.exists():
+                      tail = path.read_text(errors="replace").splitlines()[-60:]
+                      lines += [f"<details open><summary>{name}: {file} (last 60 lines)</summary>", "", "```", *tail, "```", "</details>"]
+              for extra in (logs / "server.log", Path(".local/wrong-pin.log")):
+                  if extra.exists() and os.environ["HTTP"] != "success":
+                      lines += [f"<details><summary>{extra.name} (last 30 lines)</summary>", "", "```",
+                                *extra.read_text(errors="replace").splitlines()[-30:], "```", "</details>"]
+          Path(".local/comment.md").write_text("\n".join(lines) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:
+              handle.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Post the results to the PR
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+            -F body=@.local/comment.md > /dev/null
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphguard-performance-monitoring
+          path: |
+            .local/performance/build.json
+            .local/performance/reference.json
+            .local/performance/champion.json
+            .local/performance/evaluation.json
+            .local/performance/evaluation.md
+            .local/performance/http.json
+            .local/performance/http.md
+            .local/coverage.json
+            .local/comment.md
+            .local/logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fail if any step failed
+        if: always()
+        run: |
+          for s in "${{ steps.pytest.outcome }}" "${{ steps.rules.outcome }}" "${{ steps.build.outcome }}" \
+                   "${{ steps.evaluate.outcome }}" "${{ steps.http.outcome }}"; do
+            [ "$s" = "success" ] || { echo "a verification step did not succeed: $s"; exit 1; }
+          done

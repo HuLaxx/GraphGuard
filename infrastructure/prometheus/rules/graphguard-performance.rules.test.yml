@@ -1,0 +1,161 @@
+# promtool test rules graphguard-performance.rules.test.yml
+# Generated once from the rules' own annotations, then committed; edit by hand from here.
+# Each case checks both sides: the alert is quiet before its condition/for: is met, and fires after.
+rule_files:
+- graphguard-performance.rules.yml
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  - series: graphguard_perf_metric_status{metric="precision", job="graphguard-performance-monitor"}
+    values: 0x19 2x100
+  - series: graphguard_perf_metric_status{metric="recall", job="graphguard-performance-monitor"}
+    values: '0x120'
+  alert_rule_test:
+  - eval_time: 70m
+    alertname: GraphGuardModelPrecisionCritical
+    exp_alerts: []
+  - eval_time: 85m
+    alertname: GraphGuardModelPrecisionCritical
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        team: fraud-ml
+        metric: precision
+        job: graphguard-performance-monitor
+      exp_annotations:
+        summary: Champion precision has dropped below its calibrated floor
+        description: 'The 99.5% upper bound of precision on the matured 14-day window is below reference minus margin. Analysts are confirming far fewer flags as fraud: check for a new legitimate pattern
+          being flagged, then consider rollback.'
+        runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+  - eval_time: 85m
+    alertname: GraphGuardModelRecallCritical
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: graphguard_perf_metric_status{metric="recall", job="graphguard-performance-monitor"}
+    values: 1x600
+  alert_rule_test:
+  - eval_time: 5h
+    alertname: GraphGuardModelPerformanceWarning
+    exp_alerts: []
+  - eval_time: 8h
+    alertname: GraphGuardModelRecallCritical
+    exp_alerts: []
+  - eval_time: 8h
+    alertname: GraphGuardModelPerformanceWarning
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        team: fraud-ml
+        metric: recall
+        job: graphguard-performance-monitor
+      exp_annotations:
+        summary: Champion recall is trending below its floor (95% bound)
+        runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+- interval: 5m
+  input_series:
+  - series: graphguard_perf_metric_status{metric="precision", job="graphguard-performance-monitor"}
+    values: -1x400
+  alert_rule_test:
+  - eval_time: 18h
+    alertname: GraphGuardModelPerformanceUnmeasurable
+    exp_alerts: []
+  - eval_time: 30h
+    alertname: GraphGuardModelPerformanceUnmeasurable
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        team: fraud-ml
+        metric: precision
+        job: graphguard-performance-monitor
+      exp_annotations:
+        summary: Not enough labels to measure champion precision
+        description: Too few labelled cases or too many flagged cases without a verdict. The monitor refuses to report a biased number; fix the label feed before trusting silence.
+        runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+- interval: 1m
+  input_series:
+  - series: graphguard_perf_label_staleness_seconds{source="analyst", job="graphguard-performance-monitor"}
+    values: 172800+60x29 288000+60x40
+  - series: graphguard_perf_label_staleness_threshold_seconds{source="analyst", job="graphguard-performance-monitor"}
+    values: 259200x70
+  alert_rule_test:
+  - eval_time: 29m
+    alertname: GraphGuardLabelFeedStale
+    exp_alerts: []
+  - eval_time: 40m
+    alertname: GraphGuardLabelFeedStale
+    exp_alerts: []
+  - eval_time: 50m
+    alertname: GraphGuardLabelFeedStale
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        team: fraud-ops
+        source: analyst
+        job: graphguard-performance-monitor
+      exp_annotations:
+        summary: No analyst labels within the policy limit
+        description: Performance monitoring is blind while the label feed is down. Precision and recall alerts cannot fire; check the case-management export.
+        runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+- interval: 1m
+  input_series:
+  - series: graphguard_perf_label_staleness_seconds{source="analyst", job="graphguard-performance-monitor"}
+    values: Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf Inf
+  - series: graphguard_perf_label_staleness_threshold_seconds{source="analyst", job="graphguard-performance-monitor"}
+    values: 259200x30
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: GraphGuardLabelFeedStale
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        team: fraud-ops
+        source: analyst
+        job: graphguard-performance-monitor
+      exp_annotations:
+        summary: No analyst labels within the policy limit
+        description: Performance monitoring is blind while the label feed is down. Precision and recall alerts cannot fire; check the case-management export.
+        runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+- interval: 1m
+  input_series:
+  - series: graphguard_perf_scores_ingested_total{outcome="other_model", job="graphguard-performance-monitor"}
+    values: 0x14 5x80
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: GraphGuardScoresFromUnexpectedModel
+    exp_alerts: []
+  - eval_time: 20m
+    alertname: GraphGuardScoresFromUnexpectedModel
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        team: fraud-ml
+        outcome: other_model
+        job: graphguard-performance-monitor
+      exp_annotations:
+        summary: Score events from a model other than the monitored champion
+        description: These events are excluded from precision and recall. A rollout happened without a new performance reference, or the monitor is pinned to a stale champion.
+        runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook
+  - eval_time: 70m
+    alertname: GraphGuardScoresFromUnexpectedModel
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: up{job="graphguard-performance-monitor", instance="perf:8821"}
+    values: 1 1 0 0 0 0 0 0 0 0
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: GraphGuardPerformanceMonitorDown
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: GraphGuardPerformanceMonitorDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        team: fraud-ml
+        job: graphguard-performance-monitor
+        instance: perf:8821
+      exp_annotations:
+        summary: The performance monitor is not being scraped
+        runbook: docs/MODEL_PERFORMANCE_MONITORING.md#runbook

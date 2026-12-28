@@ -1,0 +1,59 @@
+{
+  "scope": "SYNTHETIC ONLY: alerting policy for delayed-label performance monitoring of the champion recipe on this repo's seeded generator. Not a production alerting guarantee.",
+  "label_sources": {
+    "analyst": "verdict on a flagged (held) transaction; the only label a flagged transaction ever gets, because it is declined and cannot be charged back",
+    "chargeback": "issuer chargeback on an approved transaction; it overrides an analyst verdict when both exist"
+  },
+  "metrics": {
+    "precision": {
+      "description": "share of flagged transactions that analysts confirm as fraud",
+      "window_days": 14,
+      "maturity_days": 3,
+      "min_labelled": 20
+    },
+    "recall": {
+      "description": "confirmed fraud that was flagged, over all confirmed fraud (analyst-confirmed flagged + charged-back approved)",
+      "window_days": 21,
+      "maturity_days": 45,
+      "min_labelled": 20
+    }
+  },
+  "min_flagged_label_coverage": 0.8,
+  "z_warning": 1.645,
+  "z_critical": 2.576,
+  "margin": 0.05,
+  "label_staleness_hours": {
+    "analyst": 72
+  },
+  "decision_rule": "A metric is CRITICAL when the one-sided 99.5% Wilson upper bound of the window value is below reference - margin, WARNING at 95%, INSUFFICIENT when the window has fewer than min_labelled labelled cases or flagged-label coverage is below min_flagged_label_coverage, otherwise OK. The window ends maturity_days before the evaluation time so that slow labels have had time to arrive.",
+  "simulation": {
+    "stream_events": 3000,
+    "deploy_after_event": 720,
+    "change_at_event": 1440,
+    "checkpoint_hours": 24,
+    "analyst_review_probability": 0.95,
+    "analyst_delay_hours": [1, 48],
+    "chargeback_probability": 0.9,
+    "chargeback_delay_days": [2, 45],
+    "calibration_seeds": [7101, 7102, 7103, 7104, 7105],
+    "evaluation_seeds": [7201, 7202, 7203, 7204, 7205]
+  },
+  "scenarios": {
+    "stable": {"kind": "none", "gated": true},
+    "benign_lookalike": {"kind": "fraud_to_legit", "rate": 0.6, "gated": true,
+      "story": "a legitimate pattern starts to match the old fraud signature, so flags become false positives"},
+    "camouflaged_fraud": {"kind": "legit_to_fraud", "rate": 0.1, "gated": true,
+      "story": "a new fraud pattern looks exactly like normal traffic to the current features, so it is approved"},
+    "camouflaged_fraud_subtle": {"kind": "legit_to_fraud", "rate": 0.03, "gated": false,
+      "story": "the same, three times weaker; reported to show the detector's power limit, not gated"},
+    "label_outage": {"kind": "analyst_feed_down", "gated": true,
+      "story": "the analyst verdict feed stops; the monitor must say it cannot measure, not raise a false performance alert"}
+  },
+  "gate": {
+    "stable_max_critical": 0,
+    "stable_max_warning_rate": 0.03,
+    "stable_max_stale": 0,
+    "detection_bound": "maturity_days + window_days of the degraded metric, measured from the change",
+    "outage_stale_bound_hours": 96
+  }
+}
