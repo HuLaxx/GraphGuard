@@ -175,9 +175,15 @@ def decode(raw, value_format: str, allowed_schema_ids: frozenset[int] = frozense
         .when(~F.col("schema_id").isin(*sorted(allowed_schema_ids)), F.lit("unknown_schema_id")),
     )
     avro = from_avro(F.when(F.col("frame_error").isNull(), payload), schema_json, {"mode": "PERMISSIVE"})
+    # PERMISSIVE from_avro returns an all-null record for an undecodable payload (found by the oracle test).
+    # Every field of schema v1 is non-nullable, so any null field means the payload did not decode.
+    required = [f["name"] for f in json.loads(schema_json)["fields"] if "null" not in json.dumps(f["type"])]
+    undecoded = F.col("e").isNull()
+    for name in required:
+        undecoded = undecoded | F.col(f"e.{name}").isNull()
     decoded = framed.withColumn("e", avro).withColumn(
         "decode_error",
-        F.coalesce(F.col("frame_error"), F.when(F.col("e").isNull(), F.lit("malformed_payload"))),
+        F.coalesce(F.col("frame_error"), F.when(undecoded, F.lit("malformed_payload"))),
     )
     # Avro's timestamp-millis logical type decodes to a Spark timestamp.
     return decoded.withColumn("event_ms", F.unix_millis(F.col("e.timestamp"))).drop("frame_error", "schema_id")
