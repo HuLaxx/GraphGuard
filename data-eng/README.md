@@ -9,7 +9,7 @@ data-eng/
 ├── producers/        # Kafka producers (transaction ingestion)
 ├── consumers/        # Kafka consumers (graph builder, etc.)
 ├── flink/            # Apache Flink CEP jobs
-├── spark/            # Spark feature engineering
+├── spark/            # Spark batch feature sketch (unverified); the verified streaming job is ../stream_features
 ├── feast/            # Feature store configuration
 ├── airflow/          # Orchestration DAGs
 ├── neo4j/            # Graph algorithms & queries
