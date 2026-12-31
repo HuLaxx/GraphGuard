@@ -1,0 +1,7 @@
+# Spark Structured Streaming feature job: local Spark (no cluster), Kafka/Avro client for the
+# acceptance producer, Postgres driver for the exactly-once sink. Java 17 comes from the runner.
+pyspark==3.5.3
+psycopg[binary]>=3.2,<4
+confluent-kafka[avro]>=2.6.0,<3.0.0
+pytest>=7.4.0
+pytest-cov>=5.0

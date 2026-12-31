@@ -1,0 +1,3 @@
+[run]
+# The real-broker acceptance harness runs in its own CI step against Kafka and Schema Registry.
+omit = stream_features/kafka_acceptance.py

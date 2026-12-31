@@ -1,0 +1,204 @@
+name: Spark streaming features
+
+# Spark Structured Streaming (local Spark 3.5, RocksDB state) reads real Kafka + Schema Registry Avro,
+# writes event-time window features to Postgres exactly once. Unit tests compare every result with an
+# independent oracle; the acceptance run repeats that on a real broker, replays a batch, and measures
+# throughput and window freshness. Results are posted to the PR, with log tails on failure.
+# SYNTHETIC DATA ONLY; numbers come from a shared runner and are not an SLA.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'stream_features/**'
+      - 'tests/unit/test_stream_features.py'
+      - 'data-eng/schemas/transaction_event.avsc'
+      - 'docker-compose.ingestion.yml'
+      - 'requirements-stream-features-ci.txt'
+      - 'docs/STREAMING_FEATURES.md'
+      - 'docs/IMPROVEMENT_LOG.md'
+      - 'docs/SKILLS_EVIDENCE.md'
+      - '.github/workflows/stream-features.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'stream_features/**'
+      - 'data-eng/schemas/transaction_event.avsc'
+      - 'requirements-stream-features-ci.txt'
+      - '.github/workflows/stream-features.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: stream-features-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LOGS: .local/logs
+  OUT: .local/stream-features
+  SPARK_VERSION: '3.5.3'
+  GRAPHGUARD_SPARK_PACKAGES: org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.spark:spark-avro_2.12:3.5.3
+  GRAPHGUARD_SPARK_MASTER: local[4]
+  GRAPHGUARD_SPARK_DRIVER_MEMORY: 3g
+  # Throwaway credential for a disposable CI-only Postgres container; not a secret.
+  GRAPHGUARD_FEATURES_PG_DSN: postgresql://graphguard:ci-only-features@127.0.0.1:5432/features
+
+jobs:
+  stream-features:
+    name: Spark streaming features (oracle parity, exactly-once replay, Kafka Avro, throughput, freshness)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: graphguard
+          POSTGRES_PASSWORD: ci-only-features
+          POSTGRES_DB: features
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U graphguard -d features"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-stream-features-ci.txt
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache Spark connector jars (Ivy)
+        uses: actions/cache@v4
+        with:
+          path: ~/.ivy2
+          key: ivy-spark-${{ env.SPARK_VERSION }}-kafka-avro-v1
+
+      - name: Install dependencies and start Kafka + Schema Registry
+        run: |
+          mkdir -p "$LOGS" "$OUT"
+          python -m pip install -r requirements-stream-features-ci.txt
+          docker compose -f docker-compose.ingestion.yml up -d --wait zookeeper kafka schema-registry
+          java -version 2>&1 | head -1 | tee "$LOGS/java-version.txt"
+
+      - name: Unit tests with coverage (Spark + Postgres + spark-avro; skips are not allowed)
+        id: pytest
+        continue-on-error: true
+        env:
+          GRAPHGUARD_STREAM_FEATURES_REQUIRE: spark,postgres,avro
+        run: |
+          set -o pipefail
+          python -m pytest tests/unit/test_stream_features.py -v -rs \
+            --cov=stream_features --cov-config=stream_features/.coveragerc \
+            --cov-report=term --cov-report=json:.local/coverage.json 2>&1 | tee "$LOGS/pytest.log"
+          # A skipped test in CI means a dependency silently went missing.
+          ! grep -q "SKIPPED" "$LOGS/pytest.log"
+
+      - name: Real-broker acceptance (parity, replay, throughput, freshness)
+        id: acceptance
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m stream_features.kafka_acceptance --work "$OUT" --report "$OUT/acceptance.json" \
+            --markdown "$OUT/acceptance.md" 2>&1 | tee "$LOGS/acceptance.log"
+
+      - name: Build the results comment
+        if: always()
+        env:
+          PYTEST: ${{ steps.pytest.outcome }}
+          ACCEPTANCE: ${{ steps.acceptance.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          logs, out = Path(os.environ["LOGS"]), Path(os.environ["OUT"])
+          steps = [("Unit tests + coverage (oracle parity, replay, crash, lost checkpoint, Avro frames)", "PYTEST", "pytest.log"),
+                   ("Real Kafka + Schema Registry acceptance and benchmarks", "ACCEPTANCE", "acceptance.log")]
+          ok = all(os.environ[k] == "success" for _, k, _ in steps)
+          lines = ["<!-- graphguard-stream-features -->",
+                   f"## Spark streaming features: {'PASSED' if ok else 'FAILED'}",
+                   f"Commit `{os.environ['SHA'][:7]}` · [run]({os.environ['RUN_URL']}) · synthetic data, shared GitHub runner, local Spark, not an SLA.", "",
+                   "| Step | Result |", "| --- | --- |"]
+          lines += [f"| {n} | {'pass' if os.environ[k] == 'success' else os.environ[k].upper()} |" for n, k, _ in steps]
+          pytest_log = logs / "pytest.log"
+          if pytest_log.exists():
+              text = pytest_log.read_text(errors="replace").splitlines()
+              summary = [l for l in text if (" passed" in l or " failed" in l) and "==" in l]
+              total = [l for l in text if l.startswith("TOTAL")]
+              lines += ["", f"**pytest:** `{summary[-1].strip('= ') if summary else 'no summary'}`"]
+              if total:
+                  lines.append(f"**coverage (stream_features; the broker harness runs in its own step):** `{total[-1].split()[-1]}`")
+          md = out / "acceptance.md"
+          if md.exists() and md.read_text().strip():
+              lines += ["", md.read_text()]
+          report = out / "acceptance.json"
+          if report.exists():
+              data = json.loads(report.read_text())
+              errors = {k: v["error"] for k, v in data.items() if isinstance(v, dict) and v.get("error")}
+              failed = {k: v.get("checks") for k, v in data.items() if isinstance(v, dict) and v.get("passed") is False and not v.get("error")}
+              if errors:
+                  lines += ["", "**stage errors:** " + "; ".join(f"`{k}`: {v[:400]}" for k, v in errors.items())]
+              if failed:
+                  lines += ["", "**failed checks:** `" + json.dumps(failed)[:1500] + "`"]
+          if not ok:
+              lines += ["", "### Log tails"]
+              for name, k, file in steps:
+                  path = logs / file
+                  if os.environ[k] != "success" and path.exists():
+                      tail = [l for l in path.read_text(errors="replace").splitlines() if "Picked up" not in l][-80:]
+                      lines += [f"<details open><summary>{name}: {file} (last 80 lines)</summary>", "", "```", *tail, "```", "</details>"]
+          Path(".local/comment.md").write_text("\n".join(lines) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:
+              handle.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Post the results to the PR
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+            -F body=@.local/comment.md > /dev/null
+
+      - name: Show broker logs on failure
+        if: failure() || steps.acceptance.outcome != 'success'
+        run: docker compose -f docker-compose.ingestion.yml logs --no-color --tail=80 kafka schema-registry
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphguard-stream-features
+          path: |
+            .local/stream-features/acceptance.json
+            .local/stream-features/acceptance.md
+            .local/coverage.json
+            .local/comment.md
+            .local/logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Tear down broker
+        if: always()
+        run: docker compose -f docker-compose.ingestion.yml down --remove-orphans
+
+      - name: Fail if any step failed
+        if: always()
+        run: |
+          for s in "${{ steps.pytest.outcome }}" "${{ steps.acceptance.outcome }}"; do
+            [ "$s" = "success" ] || { echo "a verification step did not succeed: $s"; exit 1; }
+          done

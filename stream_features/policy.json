@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "description": "Event-time velocity features for fraud scoring. Synthetic demo policy, not tuned on real traffic.",
+  "event_time_watermark": "10 minutes",
+  "max_future_skew_seconds": 300,
+  "max_amount": 1000000,
+  "dedupe_key": "transaction_id",
+  "supported_schema_versions": [1],
+  "features": {
+    "user_velocity_5m": {
+      "keys": ["user_id", "currency"],
+      "window": "5 minutes",
+      "doc": "Per user and currency: count, same-currency amount sum and max, distinct devices and merchants."
+    },
+    "device_sharing_15m": {
+      "keys": ["device_id"],
+      "window": "15 minutes",
+      "doc": "Per device: count and distinct users. Many users on one device is a mule / account-takeover signal."
+    }
+  }
+}
